@@ -17,13 +17,14 @@ class FakeServer:
         self.rules = {"blacklist": [], "whitelist": []}  # what save_rules answers; None is a server that cannot say
         self.removed_files: list[tuple[int, list[str]]] = []
 
-    def upload_save(self, game_id, device_id, archive, trigger):
+    def upload_save(self, game_id, device_id, archive, trigger, source=None):
         data = Path(archive).read_bytes()
         keys = sorted(zipfile.ZipFile(archive).namelist())
         version = {
             "id": len(self.versions) + 1,
             "device_id": device_id,
             "trigger": trigger,
+            "source": source,
             "created_at": f"2026-10-04T10:00:{len(self.versions):02d}Z",
         }
         self.versions.append(version)

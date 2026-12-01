@@ -1,4 +1,4 @@
-"""Quiver Launcher's games, read from its own files (Qt-free, nothing is written there).
+"""Quiver Launcher (an external launcher, see base.py): its installed games, read from its own files (Qt-free, nothing is written there).
 
 Two lines of Quiver exist and both are read: 3.x (.NET, what the AppImage and the Windows zip are today) keeps `apps.json` and
 `settings.json` in a folder of its own and a game's markers in the game's folder; 4.x (Tauri) keeps `installs.json` and
@@ -21,21 +21,18 @@ Quiver keeps its data in one folder (`QUIVER_DATA`, else `<program folder>/data`
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
 import sys
-import zlib
-from dataclasses import dataclass, field
 from pathlib import Path
 
+from mog_client.external.base import ExternalGame, Launcher, read_json
 from mog_client.launcher import list_executables
 
+KEY = "quiver"
 APP_DIR = "com.quiverlauncher.app"
-# The library the sidebar shows them under; a server library never has a negative id.
-LIBRARY_ID = -1
-LIBRARY_NAME = "Quiver Launcher"
+NAME = "Quiver Launcher"
 PORTABLE_MARKER = "portable.txt"
 
 
@@ -107,13 +104,13 @@ def _is_quiver_folder(folder: Path) -> bool:
     `folderName`, or a library still empty beside Quiver's `settings.json`."""
     if (folder / V4_FILE).is_file():
         return True
-    apps = _read(folder / V3_FILE, None)
+    apps = read_json(folder / V3_FILE, None)
     apps = apps.get("apps") if isinstance(apps, dict) else apps
     if not isinstance(apps, list):
         return False
     if any(isinstance(a, dict) and "folderName" in a for a in apps):
         return True
-    return not apps and isinstance(_read(folder / "settings.json", None), dict)
+    return not apps and isinstance(read_json(folder / "settings.json", None), dict)
 
 
 def find(chosen: str = "") -> Path | None:
@@ -124,53 +121,6 @@ def find(chosen: str = "") -> Path | None:
     return None
 
 
-def _read(path: Path, default):
-    try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))  # 3.x writes a byte order mark
-    except (OSError, ValueError):
-        return default
-
-
-@dataclass
-class QuiverGame:
-    id: str  # Quiver's own (`github:owner/repo`)
-    name: str
-    folder: Path  # where the game is
-    executable: Path | None
-    version: str = ""
-    cover: str = ""
-    # "windows" when Quiver starts it with Wine or Proton (a .exe on Linux, or any game on Windows), else "linux"
-    target: str = "linux"
-    prefix: Path | None = None
-    keys: list[str] = field(default_factory=list)  # where its saves are, when known (`known_saves`)
-
-    @property
-    def present(self) -> bool:
-        return self.folder.is_dir()
-
-
-def virtual_id(quiver_id: str) -> int:
-    """The id a game has in the library list until it has an entry on the server: negative, so it never meets a server's id."""
-    return -(zlib.crc32(quiver_id.encode()) % 2_000_000_000) - 2
-
-
-def is_virtual(game_id: int) -> bool:
-    return game_id < 0
-
-
-def standin(game: QuiverGame) -> dict:
-    """The library entry of a Quiver game that has no record here yet (it gets one when it is first started from MOG)."""
-    return {
-        "id": virtual_id(game.id),
-        "name": game.name,
-        "fs_name": game.name,
-        "library_id": LIBRARY_ID,
-        "igdb_id": None,
-        "quiver": game.id,
-        "cover_path": game.cover or None,
-    }
-
-
 def _pretty(folder: str) -> str:
     """A name from the install folder when the catalog is not there: `TheQuestOfLight-Recomp` is `The Quest Of Light`."""
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", folder.split("-")[0]).strip() or folder
@@ -178,7 +128,7 @@ def _pretty(folder: str) -> str:
 
 def _catalog(data: Path) -> dict[str, dict]:
     """The cached catalog by id. Its shape is not documented, so a list, a dict of entries or {"apps": [...]} all work."""
-    raw = _read(data / "catalog.json", {})
+    raw = read_json(data / "catalog.json", {})
     if isinstance(raw, dict):
         for key in ("apps", "entries", "items", "data"):
             if isinstance(raw.get(key), (list, dict)):
@@ -190,7 +140,7 @@ def _catalog(data: Path) -> dict[str, dict]:
 
 
 def apps_folder(data: Path) -> Path:
-    moved = _read(data / "apps-folder.json", {})
+    moved = read_json(data / "apps-folder.json", {})
     return Path(moved["path"]) if isinstance(moved, dict) and moved.get("path") else data / "apps"
 
 
@@ -220,7 +170,7 @@ def _executable(folder: Path, install: dict) -> Path | None:
     return found[0] if found else None
 
 
-def installed(data: Path) -> list[QuiverGame]:
+def installed(data: Path) -> list[ExternalGame]:
     """Every game Quiver has installed, in the order it lists them. A record without a folder on disk is left out."""
     if not (data / V4_FILE).is_file() and (data / V3_FILE).is_file():
         return _installed_v3(data)
@@ -234,13 +184,13 @@ def _text(path: Path) -> str:
         return ""
 
 
-def _installed_v3(data: Path) -> list[QuiverGame]:
+def _installed_v3(data: Path) -> list[ExternalGame]:
     """Quiver 3.x: `apps.json` lists the games (`folderName`, an absolute `installPath` when it was put elsewhere), `settings.json`
     says where the rest go (`AppsPath`), and the game's own folder holds `version.txt` and `selected_executable.txt`. It starts
     a Windows program on Linux with the user's own command (`LinuxWindowsLaunchCommand`), not with a prefix of its own."""
-    listed = _read(data / V3_FILE, {})
+    listed = read_json(data / V3_FILE, {})
     apps = listed.get("apps") if isinstance(listed, dict) else listed  # a bare array is read too
-    settings = _read(data / "settings.json", {})
+    settings = read_json(data / "settings.json", {})
     root = Path(settings.get("AppsPath") or data / "Apps") if isinstance(settings, dict) else data / "Apps"
     names = settings.get("UserAppDisplayNames") if isinstance(settings, dict) else None
     out = []
@@ -260,7 +210,8 @@ def _installed_v3(data: Path) -> list[QuiverGame]:
             exe = found[0] if found else None
         windows = sys.platform == "win32" or (exe is not None and exe.suffix.lower() in (".exe", ".bat", ".cmd"))
         shown = (names or {}).get(qid) or (names or {}).get(app.get("folderName") or "") if isinstance(names, dict) else None
-        game = QuiverGame(
+        game = ExternalGame(
+            launcher=KEY,
             id=qid,
             name=shown or app.get("customDisplayName") or app.get("name") or _pretty(app.get("folderName") or folder.name),
             folder=folder,
@@ -274,11 +225,11 @@ def _installed_v3(data: Path) -> list[QuiverGame]:
     return out
 
 
-def _installed_v4(data: Path) -> list[QuiverGame]:
-    installs = _read(data / "installs.json", {})
+def _installed_v4(data: Path) -> list[ExternalGame]:
+    installs = read_json(data / "installs.json", {})
     if not isinstance(installs, dict):
         return []
-    library = _read(data / "library.json", [])
+    library = read_json(data / "library.json", [])
     items = {str(i["id"]): i for i in library if isinstance(i, dict) and i.get("id")} if isinstance(library, list) else {}
     catalog = _catalog(data)
     out = []
@@ -294,7 +245,8 @@ def _installed_v4(data: Path) -> list[QuiverGame]:
         art = entry.get("libraryArt") if isinstance(entry.get("libraryArt"), dict) else {}
         exe = _executable(folder, install)
         windows = sys.platform == "win32" or (exe is not None and exe.suffix.lower() in (".exe", ".bat", ".cmd"))
-        game = QuiverGame(
+        game = ExternalGame(
+            launcher=KEY,
             id=qid,
             name=overrides.get("name") or entry.get("name") or _pretty(install.get("folder") or folder.name),
             folder=folder,
@@ -326,7 +278,7 @@ PORTS: list[tuple[tuple[str, ...], dict[str, list[str]]]] = [
 ]
 
 
-def known_saves(game: QuiverGame) -> list[str]:
+def known_saves(game: ExternalGame) -> list[str]:
     """The save places of a port MOG knows, as archive keys; empty for a port it does not."""
     haystack = f"{game.id} {game.folder.name}".lower()
     for words, places in PORTS:
@@ -335,3 +287,22 @@ def known_saves(game: QuiverGame) -> list[str]:
                 return list(places["portable"])
             return list(places.get(game.target, []))
     return []
+
+
+LAUNCHER = Launcher(
+    key=KEY,
+    name=NAME,
+    find=find,
+    installed=installed,
+    toggle_help=(
+        "List the games Quiver Launcher installed in the External Launchers library. Quiver keeps installing and updating them; MOG "
+        "starts them, gives them Steam shortcuts and syncs their saves (only the saves, never the files Quiver updates)."
+    ),
+    offer_text=(
+        "Quiver Launcher is installed on this computer. Add its games to MOG as a library? They keep being installed and updated "
+        "by Quiver; MOG starts them, adds Steam shortcuts and syncs their saves."
+    ),
+    folder_help="Only needed when Quiver is portable or its data was moved: the folder with its installs.json.",
+    folder_missing="There is no Quiver Launcher data in {path} (no installs.json).",
+    folder_prompt="Choose Quiver Launcher's data folder.",
+)

@@ -1,0 +1,264 @@
+"""RecompLauncher (an external launcher, see base.py): its installed games, read from its own files (Qt-free, nothing is written there).
+
+RecompLauncher (https://github.com/elripalda/RecompLauncher, a Tauri app) installs native ports and recompilations, keeps them up to
+date and keeps its data in one folder, `com.recomplauncher.app`:
+
+    library.json            {format, installed: {id: {name, repo, tag, version, path, exe, proton, save_place, save_override,
+                            more_save_places, cover_file, ...}}, settings: {...}}
+    cache/pc-catalog.json   {apps: [{id, name, blurb, description, cover, game, about: {igdb, summary}, launcher: {saves, ...}}]}
+    proton/pfx              the one Wine prefix every Windows build shares (Proton or umu; `proton/wine` for plain Wine)
+
+The install record has the folder, the program and the save places the player chose; the catalog has the names, the art and the
+game each port is of. A game's own `recomplauncher.json` (in its folder) and the catalog's `launcher` say where the game writes its
+saves, with placeholders (`{install}`, `{data}`, `{local}`, `{config}`, `{documents}`, `{home}`) that `saves_places` turns into
+archive keys (`saves/locations.py`). What it cannot name safely is left out: a game's saves are only what is named.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+from mog_client.external.base import ExternalGame, Launcher, read_json
+from mog_client.launcher import list_executables
+from mog_client.saves import locations
+
+KEY = "recomp"
+APP_DIR = "com.recomplauncher.app"
+FLATPAK_ID = "com.recomplauncher.RecompLauncher"
+NAME = "Recomp Launcher"
+LIBRARY_FILE = "library.json"
+CATALOG_FILE = Path("cache") / "pc-catalog.json"
+
+
+def default_dirs() -> list[Path]:
+    """Where RecompLauncher's data folder can be: the user's data folder (the Flatpak build has its own below `~/.var/app`)."""
+    if sys.platform == "win32":
+        return [
+            Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / APP_DIR,
+            Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / APP_DIR,
+        ]
+    if sys.platform == "darwin":
+        return [Path.home() / "Library" / "Application Support" / APP_DIR]
+    base = os.environ.get("XDG_DATA_HOME", "")
+    # The variable can point into a sandbox the client was started from; RecompLauncher, started from the menu, uses the real one.
+    roots = list(dict.fromkeys([*([Path(base)] if os.path.isabs(base) else []), Path.home() / ".local" / "share"]))
+    return [*(r / APP_DIR for r in roots), Path.home() / ".var" / "app" / FLATPAK_ID / "data" / APP_DIR]
+
+
+def _is_recomp_folder(folder: Path) -> bool:
+    """Whether a folder holds RecompLauncher's list of games: a `library.json` with the `installed` map."""
+    library = read_json(folder / LIBRARY_FILE, None)
+    return isinstance(library, dict) and isinstance(library.get("installed"), dict)
+
+
+def find(chosen: str = "") -> Path | None:
+    """RecompLauncher's data folder: the one the user picked, else the first usual place that holds its list of games."""
+    for folder in ([Path(chosen)] if chosen else []) + default_dirs():
+        if _is_recomp_folder(folder):
+            return folder
+    return None
+
+
+# What was read from a file and when it was changed: the library and the catalog are big (megabytes) and read at every refresh.
+_cache: dict[Path, tuple[tuple[int, int], object]] = {}
+
+
+def _read_cached(path: Path, default):
+    try:
+        stat = path.stat()
+    except OSError:
+        return default
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    held = _cache.get(path)
+    if held is None or held[0] != stamp:
+        held = _cache[path] = (stamp, read_json(path, default))
+    return held[1]
+
+
+def _catalog(data: Path) -> dict[str, dict]:
+    raw = _read_cached(data / CATALOG_FILE, {})
+    apps = raw.get("apps") if isinstance(raw, dict) else None
+    return {str(a["id"]): a for a in apps if isinstance(a, dict) and a.get("id")} if isinstance(apps, list) else {}
+
+
+def _text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _executable(folder: Path, record: dict) -> Path | None:
+    name = _text(record.get("exe"))
+    if name:
+        path = Path(name)
+        path = path if path.is_absolute() else folder / path
+        if path.is_file():
+            return path
+    found = list_executables(folder) if folder.is_dir() else []
+    return found[0] if found else None
+
+
+def _prefix(data: Path) -> Path:
+    """The Wine prefix the launcher gives its Windows builds: one for all of them (`proton/pfx`; plain Wine has `proton/wine`)."""
+    pfx, wine = data / "proton" / "pfx", data / "proton" / "wine"
+    return wine if wine.is_dir() and not pfx.is_dir() else pfx
+
+
+def installed(data: Path) -> list[ExternalGame]:
+    """Every game RecompLauncher has installed, in the order it lists them. A record without a folder on disk is left out."""
+    library = _read_cached(data / LIBRARY_FILE, {})
+    records = library.get("installed") if isinstance(library, dict) else None
+    if not isinstance(records, dict):
+        return []
+    catalog = _catalog(data)
+    out = []
+    for rid, record in records.items():
+        if not isinstance(record, dict) or not _text(record.get("path")):
+            continue
+        folder = Path(record["path"])
+        if not folder.is_dir():
+            continue
+        entry = catalog.get(str(rid)) or {}
+        about = entry.get("about") if isinstance(entry.get("about"), dict) else {}
+        exe = _executable(folder, record)
+        windows = sys.platform == "win32" or bool(record.get("proton")) or (exe is not None and exe.suffix.lower() in (".exe", ".bat", ".cmd"))
+        igdb = about.get("igdb")
+        game = ExternalGame(
+            launcher=KEY,
+            id=str(rid),
+            name=_text(record.get("name")) or _text(entry.get("name")) or str(rid),
+            folder=folder,
+            executable=exe,
+            version=_text(record.get("version")) or _text(record.get("tag")),
+            cover=_text(entry.get("cover")) or _text(entry.get("hero")),
+            description=_text(entry.get("description")) or _text(entry.get("blurb")) or _text(about.get("summary")),
+            target="windows" if windows else "linux",
+            prefix=_prefix(data) if windows and sys.platform != "win32" else None,
+            title=_text(entry.get("game")) or _text(about.get("name")),
+            igdb_id=igdb if isinstance(igdb, int) and igdb > 0 else None,
+        )
+        game.keys = saves_places(record, entry, game)
+        out.append(game)
+    return out
+
+
+# --- where the saves are ---
+
+# `{name}` -> the key it starts, for a game that runs on this system and one that runs in a Windows profile (a Wine prefix, or the
+# real one on Windows). `{install}` is the game's folder; `{data}` is `{install}/recompdata` (RecompLauncher's own definition).
+_NATIVE_ROOTS = {
+    "local": "xdg-data",
+    "config": "xdg-config",
+    "home": locations.HOME_KEY,
+    "documents": f"{locations.HOME_KEY}/Documents",
+}
+_WINDOWS_ROOTS = {
+    "local": f"{locations.USER_KEY}/AppData/Local",
+    "config": f"{locations.USER_KEY}/AppData/Roaming",
+    "home": locations.USER_KEY,
+    "documents": f"{locations.USER_KEY}/Documents",
+}
+_PLACEHOLDER = re.compile(r"^\{([a-z_]+)\}(?:/(.*))?$")
+_PATTERN = re.compile(r"[*?\[]")
+
+
+def _key_of(place: str, folder: Path, target: str) -> str | None:
+    """The archive key of one place, or None when it cannot be named without guessing (an unknown placeholder such as `{pad}` or
+    `{appdata}`, a path outside the user's own folders, a way out with `..`)."""
+    place = place.strip().replace("\\", "/")
+    if not place or ".." in place.split("/"):
+        return None
+    match = _PLACEHOLDER.match(place)
+    if match:
+        name, rest = match.group(1), (match.group(2) or "").strip("/")
+        if name == "install":
+            root = locations.GAME_KEY
+        elif name == "data":
+            root = f"{locations.GAME_KEY}/recompdata"
+        else:
+            root = (_WINDOWS_ROOTS if target == "windows" else _NATIVE_ROOTS).get(name)
+        if root is None:
+            return None
+        return f"{root}/{rest}" if rest else root
+    if "{" in place:
+        return None
+    absolute = Path(place)
+    if not absolute.is_absolute():
+        return None
+    # A folder the player picked: only inside the game's folder or the home folder, which is where a key can name it.
+    for base, root in ((folder, locations.GAME_KEY), (Path.home(), locations.HOME_KEY if target != "windows" else None)):
+        if root is None:
+            continue
+        try:
+            rest = absolute.relative_to(base).as_posix()
+        except ValueError:
+            continue
+        return root if rest == "." else f"{root}/{rest}"
+    return None
+
+
+def _expand(key: str, folder: Path, target: str) -> list[str]:
+    """A key with a pattern in its last part (`game/data/MemoryCard*.raw`) as the files it names today; a pattern in a Windows
+    profile (a prefix this module does not open) or higher up is left out."""
+    if not _PATTERN.search(key):
+        return [key]
+    parent, _, last = key.rpartition("/")
+    if not parent or _PATTERN.search(parent) or target == "windows" and not (parent == locations.GAME_KEY or parent.startswith(f"{locations.GAME_KEY}/")):
+        return []
+    try:
+        base = locations.target_for_key(parent, None, folder)
+        return sorted(f"{parent}/{p.name}" for p in base.glob(last) if not p.is_symlink())
+    except (locations.UnsafeKey, OSError):
+        return []
+
+
+def _declared(entry: dict, folder: Path) -> list[str]:
+    """The places the game's developer lists: in the game's own `recomplauncher.json` (the newer, once the game is installed),
+    else in the catalog's `launcher`."""
+    own = read_json(folder / "recomplauncher.json", None)
+    sources = [own] if isinstance(own, dict) else []
+    sources.append(entry.get("launcher") if isinstance(entry.get("launcher"), dict) else {})
+    for source in sources:
+        places: list = list(source.get("saves") or [])
+        folders = source.get("folders")
+        places += [p.get("path") if isinstance(p, dict) else p for p in (folders.get("saves") or [] if isinstance(folders, dict) else [])]
+        for sub in source.get("games") or []:
+            places += (sub.get("saves") or []) if isinstance(sub, dict) else []
+        places = [p for p in places if isinstance(p, str)]
+        if places:
+            return places
+    return []
+
+
+def saves_places(record: dict, entry: dict, game: ExternalGame) -> list[str]:
+    """The save places of a game as archive keys: the folder the player picked (`save_override`) or the one the launcher set
+    (`save_place`) with what the game's developer lists, and the player's `more_save_places`."""
+    override = _text(record.get("save_override"))
+    places = [override] if override else [_text(record.get("save_place")), *_declared(entry, game.folder)]
+    places += [p for p in record.get("more_save_places") or [] if isinstance(p, str)]
+    keys: list[str] = []
+    for place in places:
+        key = _key_of(place, game.folder, game.target) if place else None
+        if key is not None:
+            keys += [k for k in _expand(key, game.folder, game.target) if k not in keys]
+    return keys
+
+
+LAUNCHER = Launcher(
+    key=KEY,
+    name=NAME,
+    find=find,
+    installed=installed,
+    toggle_help=(
+        "List the games Recomp Launcher installed in the External Launchers library. Recomp Launcher keeps installing and updating them; "
+        "MOG starts them, gives them Steam shortcuts and syncs their saves (only the saves, never the files it updates)."
+    ),
+    offer_text=(
+        "Recomp Launcher is installed on this computer. Add its games to MOG as a library? They keep being installed and updated "
+        "by Recomp Launcher; MOG starts them, adds Steam shortcuts and syncs their saves."
+    ),
+    folder_help="Only needed when Recomp Launcher keeps its data elsewhere: the folder with its library.json.",
+    folder_missing="There is no Recomp Launcher data in {path} (no library.json).",
+    folder_prompt="Choose Recomp Launcher's data folder.",
+)

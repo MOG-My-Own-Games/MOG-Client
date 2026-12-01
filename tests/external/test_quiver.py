@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 from fakes import FakeServer
 
-from mog_client import manager, quiver
+from mog_client import manager
+from mog_client.external import base, quiver
 from mog_client.config import InstalledGame, Settings, load_library
 from mog_client.saves import importer, sync
 from mog_client.saves.devices import DeviceRecord
@@ -142,27 +143,28 @@ def test_the_saves_of_a_known_port_depend_on_whether_it_runs_portable(world):
 
 def test_a_game_with_no_record_is_listed_under_a_library_of_its_own_with_an_id_no_server_has(world):
     install(world)
-    entry = quiver.standin(quiver.installed(world.data)[0])
+    entry = base.standin(quiver.installed(world.data)[0])
 
-    assert entry["id"] < 0 and entry["library_id"] == quiver.LIBRARY_ID and entry["quiver"] == QUEST
-    assert quiver.virtual_id(QUEST) == entry["id"] and quiver.is_virtual(entry["id"])
+    assert entry["id"] < 0 and entry["library_id"] == base.LIBRARY_ID and (entry["external"], entry["external_id"]) == ("quiver", QUEST)
+    assert base.virtual_id("quiver", QUEST) == entry["id"] and base.is_virtual(entry["id"])
 
 
 def recorded(world, **extra):
     install(world, **extra)
     game = quiver.installed(world.data)[0]
     game.executable = None  # no launch files are written in a test
-    rec = manager.adopt_quiver_game(game, {"id": 41, "name": "Quest 64: Remixed"})
+    rec = manager.adopt_external_game(game, {"id": 41, "name": "Quest 64: Remixed"})
     return game, rec
 
 
 def test_the_first_start_makes_an_imported_record_that_keeps_quivers_folder_and_lists_the_saves(world):
     game, rec = recorded(world)
 
-    assert (rec.imported, rec.explicit_saves, rec.quiver_id, rec.target) == (True, True, QUEST, "linux")
+    assert (rec.imported, rec.explicit_saves, rec.external_id, rec.target) == (True, True, QUEST, "linux")
     assert Path(rec.install_dir) == game.folder
     assert load_state(41).includes == ["xdg-config/Quest64Remixed/saves"]
-    assert manager.record_of_quiver(QUEST).game_id == 41 and manager.record_of_quiver("github:no/one") is None
+    assert manager.record_of_external("quiver", QUEST).game_id == 41 and manager.record_of_external("quiver", "github:no/one") is None
+    assert manager.record_of_external("recomp", QUEST) is None  # the id is the launcher's: another launcher's game is not it
 
 
 def test_the_record_follows_quiver_when_an_update_moves_the_folder_or_renames_the_program(world):
@@ -170,18 +172,18 @@ def test_the_record_follows_quiver_when_an_update_moves_the_folder_or_renames_th
     (world.data / "apps" / "Quest64Remixed").rename(world.data / "apps" / "Quest64RemixedNew")
     install(world, qid=QUEST, folder="Quest64RemixedNew", exe="Quest64Remixed2")
     # the file lists now hold the game twice; the library keeps the first entry's order, installs the last
-    changed = manager.follow_quiver(quiver.installed(world.data))
+    changed = manager.follow_external(quiver.installed(world.data))
 
     assert [r.game_id for r in changed] == [41]
     moved = load_library()[41]
     assert moved.install_dir.endswith("Quest64RemixedNew") and moved.executable.endswith("Quest64Remixed2")
-    assert manager.follow_quiver(quiver.installed(world.data)) == []  # nothing left to change
+    assert manager.follow_external(quiver.installed(world.data)) == []  # nothing left to change
 
 
 def context(world, tmp_path_install: Path, **fields):
     rec = InstalledGame(
         game_id=41, name="Quest 64", install_dir=str(tmp_path_install), state="installed", imported=True,
-        target="linux", quiver_id=QUEST, explicit_saves=True, **fields,
+        target="linux", external_id=QUEST, external_launcher="quiver", explicit_saves=True, **fields,
     )
     return sync.Context(rec, Settings(), world.server, DeviceRecord("uid-aaaaaaaa", 1, "desktop"), engine="auto")
 
@@ -339,7 +341,7 @@ def test_a_windows_port_of_quiver_3_gets_a_prefix_of_mogs_own_never_one_in_quive
     assert game.target == "windows" and game.prefix is None
     game.executable = None
 
-    rec = manager.adopt_quiver_game(game, {"id": 52, "name": "Blade Arena II"})
+    rec = manager.adopt_external_game(game, {"id": 52, "name": "Blade Arena II"})
 
     assert Path(rec.prefix).is_relative_to(v3world.tmp) and not Path(rec.prefix).is_relative_to(root)
     assert Path(rec.prefix).name == "pfx" and rec.target == "windows"

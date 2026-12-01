@@ -784,13 +784,23 @@ class MogClient:
             body["name"] = name
         return self.c.post_json("/api/devices/register", body)
 
-    def import_game(self, name: str, library_id: int | None = None) -> dict:
+    def import_game(
+        self, name: str, library_id: int | None = None, port: str | None = None, title: str | None = None, igdb_id: int | None = None
+    ) -> dict:
         """Add a game this person has outside MOG, so its saves can be synced; the same name gives the same entry back.
-        `library_id` lists it under that library (only a label: nothing is written into the library's folder).
+        `library_id` lists it under that library (only a label: nothing is written into the library's folder). A port or
+        recompilation from an external launcher gives its `port` (`<launcher>:<id>`, how the server finds it again) and the original
+        game's `title`/`igdb_id`, so it is its own entry and a version of that game's title.
         Raises RuntimeError with the server's reason, and for a server too old to know games like this."""
         body: dict = {"name": name}
         if library_id is not None:
             body["library_id"] = library_id
+        if port:
+            body["port"] = port
+            if title:
+                body["title"] = title
+            if igdb_id:
+                body["igdb_id"] = igdb_id
         status, data = self.c.post_json("/api/games/import", body)
         if status in (404, 405):
             raise RuntimeError("this MOG Server is too old to add games from outside MOG: update it")
@@ -871,8 +881,13 @@ class MogClient:
             return False
         return status in (200, 204)
 
-    def upload_save(self, game_id: int, device_id: int, archive: Path, trigger: str) -> dict:
-        query = urllib.parse.urlencode({"device_id": device_id, "trigger": trigger})
+    def upload_save(self, game_id: int, device_id: int, archive: Path, trigger: str, source: dict | None = None) -> dict:
+        """Send a save archive. `source` says which port or recompilation made the files (`ExternalGame.port`); a server that does
+        not know it ignores it."""
+        params = {"device_id": device_id, "trigger": trigger}
+        if source:
+            params["source"] = json.dumps(source, separators=(",", ":"))
+        query = urllib.parse.urlencode(params)
         status, data = self.c.post_file(f"/api/games/{game_id}/saves?{query}", archive)
         if status != 200:
             raise RuntimeError(extract_error(json.dumps(data).encode(), status))

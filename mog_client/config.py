@@ -109,12 +109,22 @@ class Settings:
     changelog_seen: str = ""
     # The first-start guide has been through (or the client was set up before there was one).
     first_run_done: bool = False
-    # Quiver Launcher's games are listed as a library of their own (see quiver.py). `quiver_dir` is its data folder when the
-    # user picked it (a portable install); `quiver_library` is whether the library is on, and `quiver_asked` that the user
-    # was asked once (a "no" is kept: the library is then added only from the Settings).
-    quiver_library: bool = False
-    quiver_asked: bool = False
-    quiver_dir: str = ""
+    # The games of an external launcher (Quiver, RecompLauncher: see external/) are listed in one library, External Launchers (`external.LIBRARY_NAME`). Settings are by launcher key.
+    # Each has `library` (whether it is on), `asked` (the user was asked once; a "no" is kept: the library is then added only from the
+    # Settings) and `dir` (its data folder when the user picked it, a portable install). Read and changed by the methods below.
+    external: dict[str, dict] = field(default_factory=dict)
+
+    def external_library(self, key: str) -> bool:
+        return bool(self.external.get(key, {}).get("library"))
+
+    def external_asked(self, key: str) -> bool:
+        return bool(self.external.get(key, {}).get("asked"))
+
+    def external_dir(self, key: str) -> str:
+        return str(self.external.get(key, {}).get("dir") or "")
+
+    def set_external(self, key: str, **fields) -> None:
+        self.external[key] = {**self.external.get(key, {}), **fields}
 
     @property
     def install_roots(self) -> list[Path]:
@@ -141,6 +151,9 @@ def load_settings() -> Settings:
             raw["steam_decided"] = True
     if raw.get("steam_never_ask") and raw.get("steam_accounts") is None:
         raw["steam_accounts"], raw["steam_decided"] = [], True
+    if any(k in raw for k in ("quiver_library", "quiver_asked", "quiver_dir")):  # Quiver's own fields, before there were more launchers
+        quiver = {"library": raw.get("quiver_library"), "asked": raw.get("quiver_asked"), "dir": raw.get("quiver_dir")}
+        raw["external"] = {"quiver": {k: v for k, v in quiver.items() if v}, **(raw.get("external") or {})}
     return Settings(**{k: v for k, v in raw.items() if k in known})
 
 
@@ -245,10 +258,13 @@ class InstalledGame:
     sandbox: str | None = None
     # The person can switch it off (Linux Options): the app is remembered, and the real home is used meanwhile.
     sandbox_enabled: bool = True
-    # A game Quiver Launcher installs and keeps up to date (quiver.py): the id of its entry there. Its folder changes with every
-    # update, so what counts as a save is exactly the list of places the user confirmed (`explicit_saves`) and nothing else
-    # in the folder, whatever the launcher writes into it.
-    quiver_id: str | None = None
+    # A game an external launcher (external/) installs and keeps up to date: the launcher's key and the id of its entry there. Its
+    # folder changes with every update, so what counts as a save is exactly the list of places the user confirmed (`explicit_saves`)
+    # and nothing else in the folder, whatever the launcher writes into it. `external_port` is what the server keeps on its saves
+    # (`ExternalGame.port`: the launcher, the port's id, name and version, the version following the launcher's updates).
+    external_id: str | None = None
+    external_launcher: str | None = None
+    external_port: dict | None = None
     explicit_saves: bool = False
     # A game that runs in the browser, against a server of its own on this machine (see webgame.py): the address it is served at
     # and what its launcher takes to start without opening the person's browser. MOG opens a browser profile of its own for it, in
@@ -292,6 +308,8 @@ def load_library() -> dict[int, InstalledGame]:
             rec["steam_users"] = [rec["steam_user"]]
         elif rec.get("steam_entries") and not rec.get("steam_users"):  # made before the account was recorded
             rec["steam_users"] = [str(Path(e["shortcuts_path"]).parent.parent) for e in rec["steam_entries"]]
+        if rec.get("quiver_id") and not rec.get("external_id"):  # Quiver's own field, before there were more launchers
+            rec["external_id"], rec["external_launcher"] = rec["quiver_id"], "quiver"
         out[int(key)] = InstalledGame(**{k: v for k, v in rec.items() if k in known})
     return out
 

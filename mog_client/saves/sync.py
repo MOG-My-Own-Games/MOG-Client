@@ -449,7 +449,7 @@ def _send(
             return BackupResult("nothing")
         logstore.info(f"Saves of {rec.name}: uploading {count} files ({outgoing.stat().st_size} bytes)")
         try:
-            uploaded = ctx.client.upload_save(rec.game_id, ctx.device.device_id, outgoing, trigger)
+            uploaded = ctx.client.upload_save(rec.game_id, ctx.device.device_id, outgoing, trigger, rec.external_port)
         except RuntimeError as e:
             if "too large" in str(e).lower() or "413" in str(e):
                 raise RuntimeError(too_large_message(rec.name, outgoing.stat().st_size, result.tracked, by_key)) from e

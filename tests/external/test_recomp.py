@@ -1,0 +1,243 @@
+"""RecompLauncher's games: read from its library.json and catalog, and their saves limited to the places named."""
+
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fakes import FakeServer
+
+from mog_client import external, manager
+from mog_client.config import Settings, load_library
+from mog_client.external import base, recomp
+from mog_client.saves import importer, sync
+from mog_client.saves.devices import DeviceRecord
+from mog_client.saves.state import load_state
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    for variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(recomp.sys, "platform", "linux")
+    recomp._cache.clear()
+    data = home / ".local/share/com.recomplauncher.app"
+    (data / "cache").mkdir(parents=True)
+    return SimpleNamespace(home=home, data=data, tmp=tmp_path)
+
+
+def put(path: Path, data: bytes = b"x") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def write(world, installed: dict, catalog: list | None = None) -> None:
+    (world.data / "library.json").write_text(json.dumps({"format": 4, "installed": installed, "settings": {}}))
+    (world.data / "cache" / "pc-catalog.json").write_text(json.dumps({"apps": catalog or [], "platform": "pc"}))
+    recomp._cache.clear()
+
+
+def game_folder(world, name="recompia", exe="usr/bin/recompia") -> Path:
+    folder = world.tmp / "Recomp Library" / name
+    put(folder / exe, b"\x7fELF....").chmod(0o755)
+    return folder
+
+
+def record(folder: Path, **extra) -> dict:
+    return {"id": "recompia", "name": "Recompia", "version": "0.21.0", "tag": "v0.21.0", "path": str(folder), "exe": "usr/bin/recompia", "proton": False, **extra}
+
+
+CATALOG = [
+    {
+        "id": "recompia", "name": "Recompia", "blurb": "Pokopia, native.", "description": "", "cover": "https://example.test/cover.jpg",
+        "game": "Pokemon Pokopia", "about": {"igdb": 4242, "summary": "The original."},
+        "launcher": {"saves": ["{install}/save", "{local}/Recompia/saves", "{config}/Recompia", "{documents}/Recompia", "{pad}/x", "{appdata}/y"]},
+    }
+]
+
+
+def test_the_data_folder_is_found_where_recomplauncher_keeps_it_or_where_the_user_pointed(world, tmp_path):
+    assert recomp.find() is None
+    write(world, {})
+    assert recomp.find() == world.data
+    other = tmp_path / "portable"
+    (other).mkdir()
+    (other / "library.json").write_text(json.dumps({"installed": {}}))
+    assert recomp.find(str(other)) == other
+    # a library.json that is not its own is not it
+    (world.data / "library.json").write_text(json.dumps({"apps": []}))
+    assert recomp.find() is None
+
+
+def test_the_flatpak_build_keeps_its_data_below_its_own_folder(world):
+    flatpak = world.home / ".var/app/com.recomplauncher.RecompLauncher/data/com.recomplauncher.app"
+    flatpak.mkdir(parents=True)
+    (flatpak / "library.json").write_text(json.dumps({"installed": {}}))
+    assert recomp.find() == flatpak
+
+
+def test_a_game_is_listed_with_its_names_art_program_and_the_game_it_is_a_port_of(world):
+    write(world, {"recompia": record(game_folder(world))}, CATALOG)
+
+    (game,) = recomp.installed(world.data)
+
+    assert (game.launcher, game.id, game.name, game.version, game.target) == ("recomp", "recompia", "Recompia", "0.21.0", "linux")
+    assert game.executable == game.folder / "usr/bin/recompia"
+    assert (game.cover, game.description) == ("https://example.test/cover.jpg", "Pokopia, native.")
+    assert (game.title, game.igdb_id) == ("Pokemon Pokopia", 4242)
+    assert game.port == {"launcher": "recomp", "port_id": "recompia", "port_name": "Recompia", "version": "0.21.0"}
+    assert game.port_key == "recomp:recompia"
+
+
+def test_a_game_the_catalog_does_not_know_is_listed_by_what_the_library_says(world):
+    write(world, {"recompia": record(game_folder(world))}, [])
+
+    (game,) = recomp.installed(world.data)
+
+    assert (game.name, game.cover, game.title, game.igdb_id) == ("Recompia", "", "", None)
+
+
+def test_a_game_with_no_folder_on_disk_is_left_out(world):
+    write(world, {"recompia": record(world.tmp / "gone")}, CATALOG)
+    assert recomp.installed(world.data) == []
+
+
+def test_the_saves_are_the_places_the_game_names_as_keys_and_nothing_it_cannot_name(world):
+    write(world, {"recompia": record(game_folder(world))}, CATALOG)
+
+    (game,) = recomp.installed(world.data)
+
+    # {pad} and {appdata} are not places MOG can name, so they are left out
+    assert game.keys == ["game/save", "xdg-data/Recompia/saves", "xdg-config/Recompia", "home/Documents/Recompia"]
+
+
+def test_the_games_own_file_is_read_before_the_catalog_and_the_players_own_places_are_added(world):
+    folder = game_folder(world)
+    (folder / "recomplauncher.json").write_text(json.dumps({"saves": ["{data}/saves", "../outside"]}))
+    write(world, {"recompia": record(folder, more_save_places=["{home}/Games/Recompia"])}, CATALOG)
+
+    (game,) = recomp.installed(world.data)
+
+    assert game.keys == ["game/recompdata/saves", "home/Games/Recompia"]
+
+
+def test_a_place_the_player_chose_replaces_the_one_the_launcher_set(world):
+    folder = game_folder(world)
+    mine = world.home / "mysaves"
+    write(world, {"recompia": record(folder, save_place="{install}/save", save_override=str(mine))}, CATALOG)
+
+    (game,) = recomp.installed(world.data)
+
+    assert game.keys == ["home/mysaves"]
+
+
+def test_a_pattern_is_the_files_it_names_today(world):
+    folder = game_folder(world)
+    put(folder / "data/MemoryCard0.raw")
+    put(folder / "data/MemoryCard1.raw")
+    put(folder / "data/other.bin")
+    write(world, {"recompia": record(folder, save_place="{install}/data/MemoryCard*.raw")}, [])
+
+    (game,) = recomp.installed(world.data)
+
+    assert game.keys == ["game/data/MemoryCard0.raw", "game/data/MemoryCard1.raw"]
+
+
+def test_a_windows_build_keeps_its_saves_in_the_shared_prefix_of_the_launcher(world):
+    folder = game_folder(world, exe="Recompia.exe")
+    write(world, {"recompia": record(folder, exe="Recompia.exe", proton=True)}, CATALOG)
+
+    (game,) = recomp.installed(world.data)
+
+    assert (game.target, game.prefix) == ("windows", world.data / "proton" / "pfx")
+    assert game.keys[:3] == ["game/save", "users/USER/AppData/Local/Recompia/saves", "users/USER/AppData/Roaming/Recompia"]
+
+
+def test_a_change_in_the_files_is_read_again(world):
+    write(world, {"recompia": record(game_folder(world))}, CATALOG)
+    assert recomp.installed(world.data)[0].version == "0.21.0"
+    library = json.loads((world.data / "library.json").read_text())
+    library["installed"]["recompia"].update(version="0.22.0", tag="v0.22.0")
+    (world.data / "library.json").write_text(json.dumps(library) + " ")  # the size changes with it
+
+    assert recomp.installed(world.data)[0].version == "0.22.0"
+
+
+def test_a_game_in_a_folder_mog_keeps_is_not_listed_again(world):
+    folder = game_folder(world)
+    write(world, {"recompia": record(folder)}, CATALOG)
+    (game,) = recomp.installed(world.data)
+    imports = world.tmp / "data" / "imports"
+
+    assert external.managed_by_mog(game, [str(folder)], imports) is True  # MOG has its own record of this folder
+    assert external.managed_by_mog(game, [], imports) is False
+    inside = base.ExternalGame(launcher="recomp", id="x", name="X", folder=imports / "218", executable=None)
+    assert external.managed_by_mog(inside, [], imports) is True  # a folder MOG made for a game added from outside
+
+
+def test_the_launchers_have_their_own_keys_libraries_and_ids():
+    keys = list(external.LAUNCHERS)
+    assert keys == ["quiver", "recomp"]
+    assert external.LIBRARY_ID < 0 and external.LIBRARY_NAME == "External Launchers"  # one library for all of them
+    # the same name in two launchers is two games
+    assert base.virtual_id("quiver", "x") != base.virtual_id("recomp", "x")
+
+
+# --- the server's entry and the saves ---
+
+
+def adopt(world, **extra):
+    write(world, {"recompia": record(game_folder(world), **extra)}, CATALOG)
+    (game,) = recomp.installed(world.data)
+    game.executable = None  # no launch files are written in a test
+    return game
+
+
+def test_the_first_start_asks_the_server_for_an_entry_of_the_port_under_the_original_game(world):
+    game = adopt(world)
+    asked = []
+    client = SimpleNamespace(import_game=lambda name, **kw: asked.append((name, kw)) or {"id": 61, "name": "Pokemon Pokopia"})
+
+    entry = manager.register_external_game(client, game)
+
+    assert entry["id"] == 61
+    assert asked == [("Recompia", {"port": "recomp:recompia", "title": "Pokemon Pokopia", "igdb_id": 4242})]
+
+
+def test_a_record_of_a_port_keeps_what_the_server_is_told_of_its_saves(world):
+    game = adopt(world)
+
+    rec = manager.adopt_external_game(game, {"id": 61, "name": "Pokemon Pokopia"})
+
+    assert (rec.external_launcher, rec.external_id, rec.explicit_saves, rec.imported) == ("recomp", "recompia", True, True)
+    assert rec.external_port["port_name"] == "Recompia"
+    assert load_state(61).includes == sorted(["game/save", "xdg-data/Recompia/saves", "xdg-config/Recompia", "home/Documents/Recompia"])
+    assert manager.record_of_external("recomp", "recompia").game_id == 61 and manager.record_of_external("quiver", "recompia") is None
+
+
+def test_an_update_of_the_port_changes_the_version_its_saves_are_labelled_with(world):
+    game = adopt(world)
+    manager.adopt_external_game(game, {"id": 61, "name": "Pokemon Pokopia"})
+    game.version = "0.22.0"
+
+    changed = manager.follow_external([game])
+
+    assert [r.external_port["version"] for r in changed] == ["0.22.0"]
+    assert load_library()[61].external_port["version"] == "0.22.0"
+
+
+def test_a_save_sent_from_a_port_says_which_port_made_it(world):
+    game = adopt(world)
+    rec = manager.adopt_external_game(game, {"id": 61, "name": "Pokemon Pokopia"})
+    put(world.home / ".local/share/Recompia/saves/slot1.sav", b"progress")
+    server = FakeServer()
+    ctx = sync.Context(rec, Settings(), server, DeviceRecord("uid-aaaaaaaa", 1, "deck"), engine="auto")
+
+    importer.first_sync(ctx)
+
+    assert server.versions and server.versions[-1]["source"] == rec.external_port

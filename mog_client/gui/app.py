@@ -94,7 +94,6 @@ from mog_client import (
     net,
     ordering,
     protocol,
-    quiver,
     selfsteam,
     snapshot,
     spacecheck,
@@ -105,6 +104,8 @@ from mog_client import (
     updater,
     webgame,
 )
+from mog_client import external
+from mog_client.external import LAUNCHERS, ExternalGame
 from mog_client import mods as mods_download
 from mog_client import played as played_at
 from mog_client import playtime
@@ -308,8 +309,8 @@ class App:
         self.queued: dict[int, int] = {}  # games the server holds in its queue -> their place (1 is next; 0 when not said)
         self.vnc: dict[int, str] = {}
         self.group_of: dict[int, Group] = {}  # any game id -> the versions of its title
-        self.server_games: list[dict] = []  # the list as the server sent it, before the Quiver games are put among them
-        self.quiver_games: list[quiver.QuiverGame] = []  # what Quiver Launcher has installed, while its library is on
+        self.server_games: list[dict] = []  # the list as the server sent it, before the games of the external launchers are put among them
+        self.external_games: list[ExternalGame] = []  # what the external launchers (Quiver, RecompLauncher...) installed, while their libraries are on
         self.stopping: set[int] = set()  # installs asked to stop, still winding down
         self.no_space: set[int] = set()  # installs whose disk is full: paused until there is room
         self.stages: dict[int, str] = {}  # installs past their last byte: what they are doing now (manager.STAGE_*)
@@ -769,41 +770,57 @@ class App:
                 if gid not in self.games:
                     self.games[gid] = gone_game(rec)
         self.server_games = games
-        self.add_quiver_games()
+        self.add_external_games()
         self.group_of = {g["id"]: group for group in group_games(list(self.games.values())) for g in group.members}
         return said
 
-    def add_quiver_games(self) -> None:
-        """Quiver Launcher's games, as a library of their own: a game with no record here is listed under a negative id (it gets its
-        entry on the server when first started from here, see `GamePage.play_quiver`); one with a record is the server's entry
-        moved into that library. Quiver moving or updating a game is followed in the records."""
-        self.quiver_games = []
-        if not self.settings.quiver_library:
-            return
-        data = quiver.find(self.settings.quiver_dir)
-        if data is None:
-            return
+    def add_external_games(self) -> None:
+        """The games of the external launchers, as one library of their own: a game with no record here is listed under a negative id
+        (it gets its entry on the server when first started from here, see `GamePage.play_external`); one with a record is the server's
+        entry moved into that library. A launcher moving or updating a game is followed in the records."""
+        self.external_games = []
+        imports = data_dir() / "imports"
+        mine = [rec.install_dir for rec in load_library().values() if not rec.external_id]  # folders MOG has its own record of
+        for launcher in LAUNCHERS.values():
+            if not self.settings.external_library(launcher.key):
+                continue
+            data = launcher.find(self.settings.external_dir(launcher.key))
+            if data is None:
+                continue
+            try:
+                found = [g for g in launcher.installed(data) if not external.managed_by_mog(g, mine, imports)]
+            except Exception as e:  # noqa: BLE001 - a launcher's files are not ours: a change in them never keeps the library from showing
+                logstore.warning(f"Could not read {launcher.name}'s games: {e}")
+                continue
+            self.external_games += found
         try:
-            self.quiver_games = quiver.installed(data)
-            manager.follow_quiver(self.quiver_games)
-        except Exception as e:  # noqa: BLE001 - Quiver's files are not ours: a change in them never keeps the library from showing
-            logstore.warning(f"Could not read Quiver Launcher's games: {e}")
-            return
-        recorded = {rec.quiver_id: rec for rec in load_library().values() if rec.quiver_id}
-        for game in self.quiver_games:
-            if game.id not in recorded:
-                stand = quiver.standin(game)
+            manager.follow_external(self.external_games)
+        except Exception as e:  # noqa: BLE001 - the records are followed again at the next refresh
+            logstore.warning(f"Could not follow the games of the external launchers: {e}")
+        recorded = {(rec.external_launcher, rec.external_id): rec for rec in load_library().values() if rec.external_id}
+        for game in self.external_games:
+            if (game.launcher, game.id) not in recorded:
+                stand = external.standin(game)
                 self.games[stand["id"]] = stand
-        for rec in recorded.values():
+        for (key, external_id), rec in recorded.items():
+            launcher = LAUNCHERS.get(key or "")
+            if launcher is None or not self.settings.external_library(launcher.key):
+                continue  # its library is off (or the launcher is gone): the entry stays among the server's
             entry = self.games.get(rec.game_id) or {"id": rec.game_id, "name": rec.name, "fs_name": rec.server_name or rec.name, "igdb_id": None}
-            art = next((g.cover for g in self.quiver_games if g.id == rec.quiver_id), "")
+            game = next((g for g in self.external_games if (g.launcher, g.id) == (key, external_id)), None)
             self.games[rec.game_id] = {
-                **entry, "library_id": quiver.LIBRARY_ID, "quiver": rec.quiver_id, "cover_path": entry.get("cover_path") or art or None,
+                **entry,
+                "library_id": external.LIBRARY_ID,
+                "external": key,
+                "external_id": external_id,
+                "summary": entry.get("summary") or (game.description if game else None) or None,
+                "cover_path": entry.get("cover_path") or (game.cover if game else "") or None,
             }
 
-    def load_quiver_covers(self) -> None:
-        """The covers of the Quiver games (the server has none for a game it does not know yet, and may have none for one it does)."""
-        wanted = [g for g in self.games.values() if g.get("quiver") and g.get("cover_path") and (g["id"] < 0 or not g.get("igdb_metadata"))]
+    def load_external_covers(self) -> None:
+        """The covers of the games of the external launchers (the server has none for a game it does not know yet, and may have none for
+        one it does)."""
+        wanted = [g for g in self.games.values() if g.get("external") and g.get("cover_path") and (g["id"] < 0 or not g.get("igdb_metadata"))]
 
         def work() -> None:
             client = self.client()
@@ -820,12 +837,12 @@ class App:
         if wanted:
             self.run_bg(work, on_error=lambda _m: None)
 
-    def use_quiver(self, enabled: bool) -> None:
-        """Turn the Quiver Launcher library on or off (its games are looked for again; the records and saves are kept either way)."""
-        self.settings.quiver_library = enabled
+    def use_external(self, key: str, enabled: bool) -> None:
+        """Turn a launcher's library on or off (its games are looked for again; the records and saves are kept either way)."""
+        self.settings.set_external(key, library=enabled)
         save_settings(self.settings)
         self.set_games(self.server_games)
-        self.load_quiver_covers()
+        self.load_external_covers()
 
     def active_version(self, group: Group) -> dict:
         """The version to show for a title: one being installed, else one with local files, else the first."""
@@ -1976,9 +1993,9 @@ class OptionsPage(Page):
             if not rec.imported and not gone:  # the files of a game from outside MOG are not the server's to check
                 add("Repair: check the installed files", lambda: page.repair(rec))
             add("Saves...", lambda: win.push(SavesOptionsPage(win, page, rec)), pop=0)
-            if sys.platform != "win32" and not rec.quiver_id:
+            if sys.platform != "win32" and not rec.external_id:
                 add("Browser game..." if not rec.web_origin else "Browser game: stop using MOG's browser...", lambda: page.web_game_options(rec))
-            if rec.imported and not rec.quiver_id:  # Quiver's folder stays Quiver's: it updates it, MOG never moves it
+            if rec.imported and not rec.external_id:  # a launcher's folder stays its own: it updates it, MOG never moves it
                 add("Move into MOG...", lambda: win.importing.move_into_mog(rec, page.rebuild), True)
             elif not rec.imported:
                 add("Nuke custom settings", lambda: page.nuke_settings(rec), True)
@@ -3623,54 +3640,53 @@ class SettingsPage(Page):
             )
             self.launcher_status = row.status
             self._scan_row = row
-        menu.section("Quiver Launcher")
-        self.quiver_box = Toggle()
-        self.quiver_box.setChecked(self.win.app.settings.quiver_library)
-        self.quiver_box.toggled.connect(self._quiver_toggled)
-        self._quiver_row = menu.add(
-            OptionRow(
-                "Quiver Launcher library",
-                "List the games Quiver Launcher installed as a library of their own. Quiver keeps installing and updating them; MOG "
-                "starts them, gives them Steam shortcuts and syncs their saves (only the saves, never the files Quiver updates).",
-                self.quiver_box,
-            )
-        )
-        pick = QPushButton("Choose folder...")
-        pick.clicked.connect(self._pick_quiver_folder)
-        self._quiver_folder_row = menu.add(
-            OptionRow(
-                "Quiver data folder",
-                "Only needed when Quiver is portable or its data was moved: the folder with its installs.json.",
-                pick,
-            )
-        )
-        self._quiver_status()
+        menu.section("External launchers")
+        self._external_boxes: dict[str, Toggle] = {}
+        self._external_rows: dict[str, OptionRow] = {}
+        self._external_folder_rows: dict[str, OptionRow] = {}
+        for launcher in LAUNCHERS.values():
+            box = Toggle()
+            box.setChecked(self.win.app.settings.external_library(launcher.key))
+            box.toggled.connect(lambda on, key=launcher.key: self._external_toggled(key, on))
+            self._external_boxes[launcher.key] = box
+            self._external_rows[launcher.key] = menu.add(OptionRow(f"{launcher.name} library", launcher.toggle_help, box))
+            pick = QPushButton("Choose folder...")
+            pick.clicked.connect(lambda _=False, key=launcher.key: self._pick_external_folder(key))
+            self._external_folder_rows[launcher.key] = menu.add(OptionRow(f"{launcher.name} data folder", launcher.folder_help, pick))
+            self._external_status(launcher.key)
         self._installed_title = menu.section("Installed games")
         self._library_menu = menu
         return menu
 
-    def _quiver_status(self) -> None:
-        settings = self.win.app.settings
-        found = quiver.find(settings.quiver_dir)
-        self._quiver_row.set_status(f"Found: {found}" if found else "Quiver Launcher was not found on this computer.")
+    def _external_status(self, key: str) -> None:
+        launcher = LAUNCHERS[key]
+        found = launcher.find(self.win.app.settings.external_dir(key))
+        self._external_rows[key].set_status(f"Found: {found}" if found else launcher.not_found_text)
+        chosen = self.win.app.settings.external_dir(key)
+        # The folder in use, and whether the person picked it or MOG found it in a usual place.
+        self._external_folder_rows[key].set_status(
+            f"Using: {found} ({'chosen' if chosen and str(found) == chosen else 'found automatically'})" if found else "No folder in use: none was found in the usual places."
+        )
 
-    def _quiver_toggled(self, on: bool) -> None:
-        self.win.use_quiver(on)
-        self._quiver_status()
+    def _external_toggled(self, key: str, on: bool) -> None:
+        self.win.use_external(key, on)
+        self._external_status(key)
 
-    def _pick_quiver_folder(self) -> None:
+    def _pick_external_folder(self, key: str) -> None:
+        launcher = LAUNCHERS[key]
+
         def picked(path: str) -> None:
-            if quiver.find(str(path)) is None:
-                self.win.message(f"There is no Quiver Launcher data in {path} (no installs.json).", "error")
+            if launcher.find(str(path)) is None:
+                self.win.message(launcher.folder_missing.format(path=path), "error")
                 return
             settings = self.win.app.settings
-            settings.quiver_dir = str(path)
+            settings.set_external(key, dir=str(path))
             save_settings(settings)
-            self.quiver_box.setChecked(True)
-            self.win.use_quiver(True)
-            self._quiver_status()
+            self._external_boxes[key].setChecked(True)
+            self.win.use_external(key, True)
+            self._external_status(key)
 
-        self.win.push(BrowsePage(self.win, Path.home(), picked, folders=True, text="Choose Quiver Launcher's data folder."))
+        self.win.push(BrowsePage(self.win, Path.home(), picked, folders=True, text=launcher.folder_prompt))
 
     def _library_records(self) -> list[InstalledGame]:
         return list(load_library().values())
@@ -5326,7 +5342,8 @@ class GamePage(Page):
             self._button("Options", lambda: self.show_options(rec))
         elif rec and rec.state == "installed":
             self.status.setText(
-                "Installed by Quiver Launcher" if rec.quiver_id
+                LAUNCHERS[rec.external_launcher].status_text if rec.external_launcher in LAUNCHERS
+                else "Installed by an external launcher" if rec.external_id
                 else "Added from outside MOG: its saves are synced" if rec.imported
                 else "Installed" + self._copies_note(rec)
             )
@@ -5346,11 +5363,11 @@ class GamePage(Page):
             self.status.setText("Awaiting executable info")
             self.first = self._button("Choose executable", lambda: self.choose_executable(rec), True)
             self._button("Options", lambda: self.show_options(rec))
-        elif not rec and quiver.is_virtual(gid):
-            self.status.setText("Installed by Quiver Launcher")
+        elif not rec and external.is_virtual(gid):
+            self.status.setText(LAUNCHERS[self.game["external"]].status_text if self.game.get("external") in LAUNCHERS else "Installed by an external launcher")
             self.bar.setRange(0, 1)
             self.bar.setValue(1)
-            self.first = self._button("Play", self.play_quiver, True)
+            self.first = self._button("Play", self.play_external, True)
             self.play_ring = SpinRing(self.first)
             if self._starting:
                 self.first.setText("Starting...")
@@ -5522,31 +5539,34 @@ class GamePage(Page):
             return
         self._launch(rec)
 
-    def play_quiver(self) -> None:
-        """The first start of a Quiver game from here: it gets its entry on the server (what its saves and playing time hang off), a
-        record that leaves Quiver's folder alone, and the shortcuts; then it starts like any other game."""
+    def play_external(self) -> None:
+        """The first start of a game of an external launcher from here: it gets its entry on the server (what its saves and playing time
+        hang off; a port is its own entry, a version of the original game's title), a record that leaves the launcher's folder alone,
+        and the shortcuts; then it starts like any other game."""
         if self._starting:
             return
-        game = next((g for g in self.app.quiver_games if g.id == self.game.get("quiver")), None)
+        wanted = (self.game.get("external"), self.game.get("external_id"))
+        game = next((g for g in self.app.external_games if (g.launcher, g.id) == wanted), None)
         if game is None or not game.present or game.executable is None:
-            self.win.message(f"{self.game['name']} is not where Quiver Launcher put it: open Quiver to repair it.", "error")
+            name = LAUNCHERS[wanted[0]].name if wanted[0] in LAUNCHERS else "its launcher"
+            self.win.message(f"{self.game['name']} is not where {name} put it: open {name} to repair it.", "error")
             return
         self._set_starting(True)
         settings = self.app.settings
 
         def work() -> None:
-            entry = self.app.client().import_game(game.name)
+            entry = manager.register_external_game(self.app.client(), game)
             users = selfsteam.accounts(settings) if settings.steam_decided else []
-            rec = manager.adopt_quiver_game(game, entry, users, settings.launcher)
-            self.app.bridge.call.emit(lambda: self._quiver_ready(rec, entry))
+            rec = manager.adopt_external_game(game, entry, users, settings.launcher)
+            self.app.bridge.call.emit(lambda: self._external_ready(rec, entry))
 
         def failed(message: str) -> None:
             self._set_starting(False)
-            self.win.message(f"Could not add {game.name}: {message} MOG Server is needed the first time a Quiver game is started from here.", "error")
+            self.win.message(f"Could not add {game.name}: {message} MOG Server is needed the first time a game of {LAUNCHERS[game.launcher].name} is started from here.", "error")
 
         self.app.run_bg(work, on_error=lambda m: self.app.bridge.call.emit(lambda: failed(m)))  # the error comes from the worker
 
-    def _quiver_ready(self, rec: InstalledGame, entry: dict) -> None:
+    def _external_ready(self, rec: InstalledGame, entry: dict) -> None:
         old = self.game["id"]
         if all(g["id"] != entry["id"] for g in self.app.server_games):
             self.app.server_games = [*self.app.server_games, entry]  # the server's next list has it; until then this does
@@ -5581,7 +5601,7 @@ class GamePage(Page):
     def offer_web_game(self, rec: InstalledGame, then) -> None:
         """Before a game starts for the first time: when it runs in the browser (see webgame.py), say so and ask whether MOG should keep
         its progress. Asked once; Options > Browser game... is the way back to it."""
-        if sys.platform == "win32" or rec.web_origin or rec.web_asked or rec.quiver_id:
+        if sys.platform == "win32" or rec.web_origin or rec.web_asked or rec.external_id:
             then()
             return
 
@@ -6802,7 +6822,7 @@ class LibraryPage(Page):
         self.items: dict[int, QListWidgetItem] = {}
         self.library_filter: int | None = win.app.settings.library_filter  # the last one chosen, until the server's list says it is gone
         self.libraries: list[dict] = []
-        self.server_libraries: list[dict] = []  # the same without the Quiver Launcher library
+        self.server_libraries: list[dict] = []  # the same without the External Launchers library
 
         # The sidebar sits on the left, beside the grid, not inside it, so scrolling the games leaves it where it is.
         self.sidebar = QWidget()
@@ -6914,8 +6934,10 @@ class LibraryPage(Page):
 
     def set_libraries(self, libraries: list[dict]) -> None:
         self.server_libraries = libraries
-        if self.win.app.settings.quiver_library:  # Quiver Launcher's games are a library of this computer's, after the server's
-            libraries = [*libraries, {"id": quiver.LIBRARY_ID, "name": quiver.LIBRARY_NAME}]
+        # The games of the external launchers are one library of this computer's, after the server's; with no game in it (no launcher on,
+        # or none has anything installed) it is not listed.
+        if any(g.get("library_id") == external.LIBRARY_ID for g in self.win.app.games.values()):
+            libraries = [*libraries, {"id": external.LIBRARY_ID, "name": external.LIBRARY_NAME}]
         # The server's list arrives with every refresh (a scrape changes the games all the time). The same list is not built
         # again: a click whose row is replaced between the press and the release never changes the library.
         if libraries == self.libraries and self.libs.count() == len(libraries) + 1:
@@ -8485,20 +8507,21 @@ class MainWindow(QMainWindow):
     def open_about(self, changelog_first: bool = False) -> None:
         self.push(AboutPage(changelog_first))
 
-    def offer_quiver(self) -> None:
-        """Once: when Quiver Launcher is on this computer, offer its games as a library. A no is kept (Settings > Library adds it later)."""
+    def offer_external(self) -> None:
+        """Once for each external launcher found on this computer: offer its games as a library. A no is kept (Settings > Library adds it
+        later)."""
         settings = self.app.settings
-        if settings.quiver_asked or settings.quiver_library or quiver.find(settings.quiver_dir) is None:
-            return
-        settings.quiver_asked = True
-        save_settings(settings)
-        self.message(
-            "Quiver Launcher is installed on this computer. Add its games to MOG as a library? They keep being installed and updated "
-            "by Quiver; MOG starts them, adds Steam shortcuts and syncs their saves.",
-            "info",
-            action=("Add the library", lambda: self.use_quiver(True)),
-            keep=False,
-        )
+        for launcher in LAUNCHERS.values():
+            if settings.external_asked(launcher.key) or settings.external_library(launcher.key) or launcher.find(settings.external_dir(launcher.key)) is None:
+                continue
+            settings.set_external(launcher.key, asked=True)
+            save_settings(settings)
+            self.message(
+                launcher.offer_text,
+                "info",
+                action=("Add the library", lambda key=launcher.key: self.use_external(key, True)),
+                keep=False,
+            )
 
     def offer_changelog(self) -> None:
         """After an update, once per version: open what changed in it."""
@@ -8671,8 +8694,9 @@ class MainWindow(QMainWindow):
             self.message(said, "warning")
         self.app.poll_notifications()
         self.notify(f"{len(games)} games")
+        self.library.set_libraries(self.library.server_libraries)  # the External Launchers library comes and goes with its games
         self.refresh_items()
-        self.app.load_quiver_covers()
+        self.app.load_external_covers()
         self.saves.check_all()
         self.adopt_folders(games)
         self.settle_steam()
@@ -8784,9 +8808,9 @@ class MainWindow(QMainWindow):
     def refresh_items(self) -> None:
         self.library.populate(self.search.text().lower())
 
-    def use_quiver(self, enabled: bool) -> None:
-        """Quiver Launcher's library on or off: its games come and go among the others and in the sidebar."""
-        self.app.use_quiver(enabled)
+    def use_external(self, key: str, enabled: bool) -> None:
+        """An external launcher's library on or off: its games come and go among the others and in the sidebar."""
+        self.app.use_external(key, enabled)
         self.library.set_libraries(self.library.server_libraries)
         self.refresh_items()
 
@@ -8981,5 +9005,5 @@ def run_gui(link: str | None = None) -> int:
     if app.settings.first_run_done:
         QTimer.singleShot(0, win.offer_steam_client)
         QTimer.singleShot(0, win.offer_changelog)
-        QTimer.singleShot(0, win.offer_quiver)
+        QTimer.singleShot(0, win.offer_external)
     return qapp.exec()

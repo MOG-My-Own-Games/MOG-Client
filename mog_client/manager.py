@@ -50,7 +50,7 @@ from mog_client.launcher import (
     write_directory_file,
     write_launch_script,
 )
-from mog_client.quiver import QuiverGame
+from mog_client.external import ExternalGame, LAUNCHERS
 from mog_client.saves import installed as ledger
 from mog_client.saves.locations import GAME_KEY, SANDBOX_DIRS
 from mog_client.saves.state import forget_game, load_state, save_install_manifest, save_state
@@ -118,7 +118,7 @@ def disable_web_game(rec: InstalledGame, asked: bool = True, preference: str = "
     if state.includes is not None:
         state.includes = [k for k in state.includes if k not in webgame.STORAGE_KEYS]
         save_state(rec.game_id, state)
-    _update(rec, web_origin=None, web_no_open_arg=None, web_asked=asked, explicit_saves=bool(rec.quiver_id))
+    _update(rec, web_origin=None, web_no_open_arg=None, web_asked=asked, explicit_saves=bool(rec.external_id))
     _rewrite_launch_script(rec, preference)
 
 
@@ -950,26 +950,35 @@ def import_game(
     return rec
 
 
-def record_of_quiver(quiver_id: str) -> InstalledGame | None:
-    """The record a Quiver game got when it was first started from here, or None while it is only listed."""
-    return next((r for r in load_library().values() if r.quiver_id == quiver_id), None)
+def record_of_external(launcher: str, external_id: str) -> InstalledGame | None:
+    """The record a game of an external launcher got when it was first started from here, or None while it is only listed."""
+    return next((r for r in load_library().values() if r.external_launcher == launcher and r.external_id == external_id), None)
 
 
-def adopt_quiver_game(game: QuiverGame, entry: dict, steam_users: list[Path] | None = None, launcher: str = "auto") -> InstalledGame:
-    """Give a game Quiver Launcher installed a record here, the first time it is started from MOG. `entry` is the server's entry for
-    it (`MogClient.import_game` makes one by the name). It is an imported game whose folder stays Quiver's, so MOG never moves
-    or deletes it, and whose saves are only the places `game.keys` names: Quiver rewrites the folder on every update.
-    The prefix, when there is one, is Quiver's own."""
+def register_external_game(client, game: ExternalGame) -> dict:
+    """The server's entry for a game of an external launcher (made the first time): its own entry, found again by the launcher's id,
+    and a version of the original game's title when the launcher says which game it is a port of."""
+    return client.import_game(game.name, port=game.port_key, title=game.title or None, igdb_id=game.igdb_id)
+
+
+def adopt_external_game(game: ExternalGame, entry: dict, steam_users: list[Path] | None = None, launcher: str = "auto") -> InstalledGame:
+    """Give a game an external launcher (Quiver, RecompLauncher...) installed a record here, the first time it is started from MOG.
+    `entry` is the server's entry for it (`register_external_game`). It is an imported game whose folder stays the launcher's, so
+    MOG never moves or deletes it, and whose saves are only the places `game.keys` names: the launcher rewrites the folder on every
+    update. The prefix, when there is one, is the launcher's own."""
     rec = import_game(entry, game.folder, game.target, game.prefix, executable=str(game.executable) if game.executable else None)
     prefix = game.prefix
     if game.target == "windows" and prefix is None and sys.platform != "win32":
-        # Quiver 3.x runs a Windows program with the user's own command and keeps no prefix for it: MOG makes one in its own data
-        # folder, never in Quiver's.
+        # A launcher that runs a Windows program with the user's own command and keeps no prefix for it (Quiver 3.x): MOG makes one
+        # in its own data folder, never in the launcher's.
         prefix = entries_dir(rec) / PREFIX_DIR
-    _update(rec, quiver_id=game.id, explicit_saves=True, prefix=str(prefix) if prefix else None)
+    _update(
+        rec, external_id=game.id, external_launcher=game.launcher, external_port=game.port, explicit_saves=True,
+        prefix=str(prefix) if prefix else None,
+    )
     importer_remember(rec, game.keys, prefix)
     if game.executable:
-        meta = {**entry, "cover_path": entry.get("cover_path") or game.cover or None}  # Quiver's own art when the server has none
+        meta = {**entry, "cover_path": entry.get("cover_path") or game.cover or None}  # the launcher's own art when the server has none
         finish_setup(rec, meta, str(game.executable), steam_users or [], True, launcher)
     return rec
 
@@ -980,16 +989,17 @@ def importer_remember(rec: InstalledGame, keys: list[str], prefix: Path | None) 
     importer.remember(rec, keys, prefix)
 
 
-def follow_quiver(games: list[QuiverGame]) -> list[InstalledGame]:
-    """Quiver moved or updated its games: the records follow (the folder, the program, the prefix). A game Quiver no longer has
-    keeps its record, as a folder that is not connected; nothing is removed. Returns the records that changed."""
-    by_id = {g.id: g for g in games}
+def follow_external(games: list[ExternalGame]) -> list[InstalledGame]:
+    """A launcher moved or updated its games: the records follow (the folder, the program, the prefix, the version the saves are
+    labelled with). A game a launcher no longer has keeps its record, as a folder that is not connected; nothing is removed.
+    Returns the records that changed."""
+    by_id = {(g.launcher, g.id): g for g in games}
     changed = []
     for rec in list(load_library().values()):
-        game = by_id.get(rec.quiver_id or "")
+        game = by_id.get((rec.external_launcher or "", rec.external_id or ""))
         if game is None:
             continue
-        wanted = {"install_dir": str(game.folder)}
+        wanted = {"install_dir": str(game.folder), "external_port": game.port}
         if game.executable and str(game.executable) != rec.executable:
             wanted["executable"] = str(game.executable)
         if game.prefix and str(game.prefix) != rec.prefix:
@@ -1158,8 +1168,9 @@ def move_into_mog(
     Raises MoveError, with the record as it was, when the game's folder cannot be moved."""
     if not rec.imported:
         raise MoveError(f"{rec.name} is already a MOG game")
-    if rec.quiver_id:
-        raise MoveError(f"{rec.name} is kept up to date by Quiver Launcher, so its folder stays where Quiver put it")
+    if rec.external_id:
+        name = LAUNCHERS[rec.external_launcher].name if rec.external_launcher in LAUNCHERS else "its launcher"
+        raise MoveError(f"{rec.name} is kept up to date by {name}, so its folder stays where {name} put it")
     old_dir = Path(rec.install_dir)
     dest = move_target(rec, settings)
     was = {"dir": str(old_dir), "prefix": rec.prefix, "prefix_dedicated": rec.prefix_dedicated, "prefix_shared": rec.prefix_shared}
