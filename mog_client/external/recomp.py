@@ -127,7 +127,9 @@ def installed(data: Path) -> list[ExternalGame]:
         game = ExternalGame(
             launcher=KEY,
             id=str(rid),
-            name=_text(record.get("name")) or _text(entry.get("name")) or str(rid),
+            # The game's own name from the catalog; the launcher's name for the port is the record's.
+            name=_text(entry.get("game")) or _text(about.get("name")) or _text(record.get("name")) or _text(entry.get("name")) or str(rid),
+            port_name=_text(record.get("name")) or _text(entry.get("name")) or str(rid),
             folder=folder,
             executable=exe,
             version=_text(record.get("version")) or _text(record.get("tag")),
@@ -135,7 +137,6 @@ def installed(data: Path) -> list[ExternalGame]:
             description=_text(entry.get("description")) or _text(entry.get("blurb")) or _text(about.get("summary")),
             target="windows" if windows else "linux",
             prefix=_prefix(data) if windows and sys.platform != "win32" else None,
-            title=_text(entry.get("game")) or _text(about.get("name")),
             igdb_id=igdb if isinstance(igdb, int) and igdb > 0 else None,
         )
         game.keys = saves_places(record, entry, game)

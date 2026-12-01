@@ -137,8 +137,8 @@ def test_the_first_start_from_here_makes_the_server_entry_and_a_record_and_then_
     asked = []
 
     class Server:
-        def import_game(self, name, library_id=None, port=None, title=None, igdb_id=None):
-            asked.append((name, port))
+        def import_game(self, name, library_id=None, port=None, title=None, igdb_id=None, claim_id=None):
+            asked.append((name, port, title))
             return {"id": 77, "name": name, "fs_name": name, "library_id": None, "igdb_id": None}
 
         def game_sizes(self, game_id):
@@ -160,7 +160,7 @@ def test_the_first_start_from_here_makes_the_server_entry_and_a_record_and_then_
     page.play_external()
 
     assert wait_for(qapp, lambda: played)
-    assert asked == [("Quest 64: Remixed", "quiver:" + QID.lower())] and played == [77]
+    assert asked == [("Quest 64: Remixed", "quiver:" + QID.lower(), "Quest 64: Remixed")]  # no separate port name here: the game's is used for both and played == [77]
     rec = load_library()[77]
     assert (rec.external_id, rec.external_launcher, rec.imported, rec.explicit_saves) == (QID, "quiver", True, True)
     assert 77 in win.app.games and win.app.games[77]["library_id"] == external.LIBRARY_ID

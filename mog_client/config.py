@@ -265,6 +265,9 @@ class InstalledGame:
     external_id: str | None = None
     external_launcher: str | None = None
     external_port: dict | None = None
+    # The server has this game as the port it is (its own entry under the real game's title, see `manager.register_external_game`).
+    # Off for a record made before that: it is registered again once, which makes the server take the old entry over.
+    external_registered: bool = False
     explicit_saves: bool = False
     # A game that runs in the browser, against a server of its own on this machine (see webgame.py): the address it is served at
     # and what its launcher takes to start without opening the person's browser. MOG opens a browser profile of its own for it, in

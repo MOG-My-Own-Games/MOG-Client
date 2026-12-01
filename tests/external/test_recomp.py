@@ -86,10 +86,11 @@ def test_a_game_is_listed_with_its_names_art_program_and_the_game_it_is_a_port_o
 
     (game,) = recomp.installed(world.data)
 
-    assert (game.launcher, game.id, game.name, game.version, game.target) == ("recomp", "recompia", "Recompia", "0.21.0", "linux")
+    # shown under the game's own name; the port's is kept apart
+    assert (game.launcher, game.id, game.name, game.port_name, game.version, game.target) == ("recomp", "recompia", "Pokemon Pokopia", "Recompia", "0.21.0", "linux")
     assert game.executable == game.folder / "usr/bin/recompia"
     assert (game.cover, game.description) == ("https://example.test/cover.jpg", "Pokopia, native.")
-    assert (game.title, game.igdb_id) == ("Pokemon Pokopia", 4242)
+    assert game.igdb_id == 4242
     assert game.port == {"launcher": "recomp", "port_id": "recompia", "port_name": "Recompia", "version": "0.21.0"}
     assert game.port_key == "recomp:recompia"
 
@@ -99,7 +100,7 @@ def test_a_game_the_catalog_does_not_know_is_listed_by_what_the_library_says(wor
 
     (game,) = recomp.installed(world.data)
 
-    assert (game.name, game.cover, game.title, game.igdb_id) == ("Recompia", "", "", None)
+    assert (game.name, game.port_name, game.cover, game.igdb_id) == ("Recompia", "Recompia", "", None)  # nothing says it is a port of another game
 
 
 def test_a_game_with_no_folder_on_disk_is_left_out(world):
@@ -206,7 +207,7 @@ def test_the_first_start_asks_the_server_for_an_entry_of_the_port_under_the_orig
     entry = manager.register_external_game(client, game)
 
     assert entry["id"] == 61
-    assert asked == [("Recompia", {"port": "recomp:recompia", "title": "Pokemon Pokopia", "igdb_id": 4242})]
+    assert asked == [("Recompia", {"port": "recomp:recompia", "title": "Pokemon Pokopia", "igdb_id": 4242, "claim_id": None})]
 
 
 def test_a_record_of_a_port_keeps_what_the_server_is_told_of_its_saves(world):
@@ -241,3 +242,52 @@ def test_a_save_sent_from_a_port_says_which_port_made_it(world):
     importer.first_sync(ctx)
 
     assert server.versions and server.versions[-1]["source"] == rec.external_port
+
+
+def test_a_record_made_before_ports_were_told_apart_is_registered_once_and_takes_the_servers_name(world):
+    game = adopt(world)
+    rec = manager.adopt_external_game(game, {"id": 61, "name": "Recompia", "fs_name": "Recompia"})
+    manager._update(rec, external_registered=False, name="Recompia")  # what a record of an older version looks like
+    asked = []
+
+    class Server:
+        def import_game(self, name, **kw):
+            asked.append((name, kw))
+            return {"id": kw["claim_id"], "name": "Pokemon Pokopia", "port": kw["port"]}
+
+    changed = manager.register_pending_external(Server(), [game])
+    again = manager.register_pending_external(Server(), [game])
+
+    assert [r.game_id for r in changed] == [61] and again == []  # once
+    assert asked == [("Recompia", {"port": "recomp:recompia", "title": "Pokemon Pokopia", "igdb_id": 4242, "claim_id": 61})]
+    assert (load_library()[61].name, load_library()[61].external_registered) == ("Pokemon Pokopia", True)
+
+
+def test_a_server_that_does_not_take_the_old_entry_over_leaves_the_record_for_the_next_time(world):
+    game = adopt(world)
+    rec = manager.adopt_external_game(game, {"id": 61, "name": "Recompia"})
+    manager._update(rec, external_registered=False)
+
+    class Older:  # does not know ports: gives the entry back as it was
+        def import_game(self, name, **kw):
+            return {"id": 61, "name": "Recompia"}
+
+    class Off:
+        def import_game(self, name, **kw):
+            raise RuntimeError("out of reach")
+
+    class Other:  # made another entry
+        def import_game(self, name, **kw):
+            return {"id": 99, "name": "Pokemon Pokopia", "port": kw["port"]}
+
+    for server in (Older(), Off(), Other()):
+        assert manager.register_pending_external(server, [game]) == []
+    assert load_library()[61].external_registered is False and load_library()[61].name == "Recompia"
+
+
+def test_a_game_no_longer_listed_by_its_launcher_is_not_registered(world):
+    game = adopt(world)
+    rec = manager.adopt_external_game(game, {"id": 61, "name": "Recompia"})
+    manager._update(rec, external_registered=False)
+
+    assert manager.register_pending_external(SimpleNamespace(), []) == []

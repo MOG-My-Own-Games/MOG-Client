@@ -311,6 +311,7 @@ class App:
         self.group_of: dict[int, Group] = {}  # any game id -> the versions of its title
         self.server_games: list[dict] = []  # the list as the server sent it, before the games of the external launchers are put among them
         self.external_games: list[ExternalGame] = []  # what the external launchers (Quiver, RecompLauncher...) installed, while their libraries are on
+        self._registering_external = False
         self.stopping: set[int] = set()  # installs asked to stop, still winding down
         self.no_space: set[int] = set()  # installs whose disk is full: paused until there is room
         self.stages: dict[int, str] = {}  # installs past their last byte: what they are doing now (manager.STAGE_*)
@@ -816,6 +817,25 @@ class App:
                 "summary": entry.get("summary") or (game.description if game else None) or None,
                 "cover_path": entry.get("cover_path") or (game.cover if game else "") or None,
             }
+
+    def register_pending_external(self) -> None:
+        """Records of external games made before ports were told apart: once, in the background, their server entries are made the port
+        of the real game (see `manager.register_pending_external`), and the list is read again for the names the server gave them."""
+        pending = [r for r in load_library().values() if r.external_id and not r.external_registered]
+        if not pending or self._registering_external or connectivity.is_offline():
+            return
+        games = list(self.external_games)
+        self._registering_external = True
+
+        def work() -> None:
+            try:
+                changed = manager.register_pending_external(self.client(), games)
+            finally:
+                self._registering_external = False
+            if changed:
+                self.bridge.call.emit(self.refresh)
+
+        self.run_bg(work, on_error=lambda _m: setattr(self, "_registering_external", False))
 
     def load_external_covers(self) -> None:
         """The covers of the games of the external launchers (the server has none for a game it does not know yet, and may have none for
@@ -5342,7 +5362,7 @@ class GamePage(Page):
             self._button("Options", lambda: self.show_options(rec))
         elif rec and rec.state == "installed":
             self.status.setText(
-                LAUNCHERS[rec.external_launcher].status_text if rec.external_launcher in LAUNCHERS
+                self._external_status_text(LAUNCHERS[rec.external_launcher], (rec.external_port or {}).get("port_name")) if rec.external_launcher in LAUNCHERS
                 else "Installed by an external launcher" if rec.external_id
                 else "Added from outside MOG: its saves are synced" if rec.imported
                 else "Installed" + self._copies_note(rec)
@@ -5364,7 +5384,8 @@ class GamePage(Page):
             self.first = self._button("Choose executable", lambda: self.choose_executable(rec), True)
             self._button("Options", lambda: self.show_options(rec))
         elif not rec and external.is_virtual(gid):
-            self.status.setText(LAUNCHERS[self.game["external"]].status_text if self.game.get("external") in LAUNCHERS else "Installed by an external launcher")
+            launcher = LAUNCHERS.get(self.game.get("external"))
+            self.status.setText(self._external_status_text(launcher, self.game.get("fs_name")) if launcher else "Installed by an external launcher")
             self.bar.setRange(0, 1)
             self.bar.setValue(1)
             self.first = self._button("Play", self.play_external, True)
@@ -5538,6 +5559,11 @@ class GamePage(Page):
             self.win.pick_copy(rec, "Which copy do you want to play?", lambda folder: self._play_copy(rec, folder))
             return
         self._launch(rec)
+
+    @staticmethod
+    def _external_status_text(launcher, port: str | None) -> str:
+        """"Installed by Recomp Launcher: TotK Recomp": which port it is, since the game is shown under its own name."""
+        return f"{launcher.status_text}: {port}" if port else launcher.status_text
 
     def play_external(self) -> None:
         """The first start of a game of an external launcher from here: it gets its entry on the server (what its saves and playing time
@@ -8697,6 +8723,7 @@ class MainWindow(QMainWindow):
         self.library.set_libraries(self.library.server_libraries)  # the External Launchers library comes and goes with its games
         self.refresh_items()
         self.app.load_external_covers()
+        self.app.register_pending_external()
         self.saves.check_all()
         self.adopt_folders(games)
         self.settle_steam()

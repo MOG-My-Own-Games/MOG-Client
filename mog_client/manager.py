@@ -955,10 +955,37 @@ def record_of_external(launcher: str, external_id: str) -> InstalledGame | None:
     return next((r for r in load_library().values() if r.external_launcher == launcher and r.external_id == external_id), None)
 
 
-def register_external_game(client, game: ExternalGame) -> dict:
-    """The server's entry for a game of an external launcher (made the first time): its own entry, found again by the launcher's id,
-    and a version of the original game's title when the launcher says which game it is a port of."""
-    return client.import_game(game.name, port=game.port_key, title=game.title or None, igdb_id=game.igdb_id)
+def register_external_game(client, game: ExternalGame, claim: int | None = None) -> dict:
+    """The server's entry for a game of an external launcher (made the first time): its own entry named by the port and found again
+    by the launcher's id, called by the game's own name and a version of that game's title. `claim` is the entry this computer
+    already had for it, made before ports were told apart: the server takes that one over (its saves stay) and matches it again as
+    the real game."""
+    return client.import_game(game.port_label, port=game.port_key, title=game.name, igdb_id=game.igdb_id, claim_id=claim)
+
+
+def register_pending_external(client, games: list[ExternalGame]) -> list[InstalledGame]:
+    """The records made before ports were told apart (`external_registered` off) whose game its launcher still lists: each is
+    registered, so its server entry is the port of the real game, and takes the name the server gives it. Returns the records that
+    changed; one the server could not take (it is off, or too old) is left for the next time."""
+    by_id = {(g.launcher, g.id): g for g in games}
+    changed = []
+    for rec in list(load_library().values()):
+        game = by_id.get((rec.external_launcher or "", rec.external_id or ""))
+        if game is None or rec.external_registered:
+            continue
+        try:
+            entry = register_external_game(client, game, claim=rec.game_id)
+        except RuntimeError as e:
+            logstore.warning(f"Could not register {rec.name} with MOG Server as {game.name}: {e}")
+            continue
+        if entry.get("id") != rec.game_id or entry.get("port") != game.port_key:
+            # The server made another entry (the old one was not its to take) or does not know ports yet (an older one): the record
+            # stays as it is, to try again later.
+            logstore.warning(f"MOG Server did not take over the entry of {rec.name}: it is not changed here")
+            continue
+        _update(rec, name=entry.get("name") or rec.name, external_port=game.port, external_registered=True)
+        changed.append(rec)
+    return changed
 
 
 def adopt_external_game(game: ExternalGame, entry: dict, steam_users: list[Path] | None = None, launcher: str = "auto") -> InstalledGame:
@@ -973,8 +1000,8 @@ def adopt_external_game(game: ExternalGame, entry: dict, steam_users: list[Path]
         # in its own data folder, never in the launcher's.
         prefix = entries_dir(rec) / PREFIX_DIR
     _update(
-        rec, external_id=game.id, external_launcher=game.launcher, external_port=game.port, explicit_saves=True,
-        prefix=str(prefix) if prefix else None,
+        rec, external_id=game.id, external_launcher=game.launcher, external_port=game.port, external_registered=True,
+        explicit_saves=True, prefix=str(prefix) if prefix else None,
     )
     importer_remember(rec, game.keys, prefix)
     if game.executable:

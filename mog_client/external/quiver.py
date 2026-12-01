@@ -121,6 +121,16 @@ def find(chosen: str = "") -> Path | None:
     return None
 
 
+def _text_of(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _port_of(folder: str) -> str:
+    """The port's name from the install folder when the catalog does not say: `TheQuestOfLight-Recomp` is `Recomp`; none when the
+    folder has no port in its name."""
+    return folder.partition("-")[2].strip()
+
+
 def _pretty(folder: str) -> str:
     """A name from the install folder when the catalog is not there: `TheQuestOfLight-Recomp` is `The Quest Of Light`."""
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", folder.split("-")[0]).strip() or folder
@@ -214,6 +224,7 @@ def _installed_v3(data: Path) -> list[ExternalGame]:
             launcher=KEY,
             id=qid,
             name=shown or app.get("customDisplayName") or app.get("name") or _pretty(app.get("folderName") or folder.name),
+            port_name=_text_of(app.get("project")) or _port_of(app.get("folderName") or folder.name),
             folder=folder,
             executable=exe,
             version=_text(folder / "version.txt"),
@@ -249,6 +260,7 @@ def _installed_v4(data: Path) -> list[ExternalGame]:
             launcher=KEY,
             id=qid,
             name=overrides.get("name") or entry.get("name") or _pretty(install.get("folder") or folder.name),
+            port_name=_text_of(entry.get("project")) or _port_of(install.get("folder") or folder.name),
             folder=folder,
             executable=exe,
             version=str(install.get("version") or ""),

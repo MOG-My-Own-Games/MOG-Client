@@ -8,6 +8,7 @@ them, gives them Steam shortcuts and syncs only their save places. A launcher is
 from __future__ import annotations
 
 import json
+import re
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -24,6 +25,8 @@ LIBRARY_NAME = "External Launchers"
 class ExternalGame:
     launcher: str  # the key of the launcher that installed it
     id: str  # the launcher's own id for it (`github:owner/repo`, `recompia`)
+    # The game's own name ("The Legend of Zelda: Ocarina of Time"): what the person sees, what its entry on the server is called. The
+    # port's name ("Hookshot") is `port_name`; both are what the launcher says, never made from one another.
     name: str
     folder: Path  # where the game is
     executable: Path | None
@@ -34,8 +37,8 @@ class ExternalGame:
     target: str = "linux"
     prefix: Path | None = None
     keys: list[str] = field(default_factory=list)  # where its saves are, when known
-    # The game it is a port of, when the launcher says: its name and its IGDB id. The server files the port under that title.
-    title: str = ""
+    port_name: str = ""
+    # The IGDB id of the game, when the launcher says (the server files the port under that game's title).
     igdb_id: int | None = None
 
     @property
@@ -45,7 +48,12 @@ class ExternalGame:
     @property
     def port(self) -> dict:
         """What the server keeps on a save made by this game, so a restore can tell one port's saves from another's."""
-        return {"launcher": self.launcher, "port_id": self.id, "port_name": self.name, "version": self.version}
+        return {"launcher": self.launcher, "port_id": self.id, "port_name": self.port_label, "version": self.version}
+
+    @property
+    def port_label(self) -> str:
+        """The port's own name; the game's when the launcher gives only one."""
+        return self.port_name or self.name
 
     @property
     def port_key(self) -> str:
@@ -99,12 +107,16 @@ def is_virtual(game_id: int) -> bool:
 
 def standin(game: ExternalGame) -> dict:
     """The library entry of an external game that has no record here yet (it gets one when it is first started from MOG)."""
+    # Ports of one game are versions of one title, as on the server: its key when the IGDB id is known (the same one the server
+    # gives the original game), else made from the name, so they group before any of them has an entry there.
+    squashed = re.sub(r"[^a-z0-9]+", "", game.name.lower())
     return {
         "id": virtual_id(game.launcher, game.id),
         "name": game.name,
-        "fs_name": game.name,
+        "fs_name": game.port_label,
         "library_id": LIBRARY_ID,
-        "igdb_id": None,
+        "igdb_id": game.igdb_id,
+        "title_key": f"igdb:{game.igdb_id}" if game.igdb_id else f"ext:{squashed}",
         "external": game.launcher,
         "external_id": game.id,
         "summary": game.description or None,

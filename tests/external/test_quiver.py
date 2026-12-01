@@ -91,6 +91,7 @@ def test_the_games_quiver_installed_are_listed_with_their_folder_and_program(wor
     games = quiver.installed(world.data)
 
     assert [g.name for g in games] == ["Quest 64: Remixed", "Other"]
+    assert [g.port_name for g in games] == ["", "Port"]  # from the install folder when the catalog does not say; none when it does not either
     assert games[0].folder == root and games[0].executable == root / "Quest64Remixed"
     assert games[0].target == "linux" and games[0].prefix is None and games[0].version == "1.2.3"
 
@@ -139,6 +140,30 @@ def test_the_saves_of_a_known_port_depend_on_whether_it_runs_portable(world):
     assert quiver.installed(world.data)[0].keys == ["game/saves"]
     install(world, qid="github:a/unknown", folder="Unknown")
     assert quiver.installed(world.data)[1].keys == []  # a port MOG does not know has no saves until the user names them
+
+
+def test_a_port_is_named_by_the_catalogs_project_and_the_game_by_its_name(world):
+    install(world, name="Quest 64: Remixed")
+    catalog = [{"id": QUEST, "name": "The Quest of Light", "project": "Hookshot"}]
+    (world.data / "catalog.json").write_text(json.dumps({"apps": catalog}))
+
+    (game,) = quiver.installed(world.data)
+
+    # the user's own name for it wins for the game; the port is the catalog's project, and the saves say which port made them
+    assert (game.name, game.port_name) == ("Quest 64: Remixed", "Hookshot")
+    assert game.port["port_name"] == "Hookshot"
+
+
+def test_the_stand_in_is_listed_under_the_games_name_and_groups_with_other_ports_of_it(world):
+    install(world, folder="Quest64-Remixed", name="Quest 64: Remixed")
+    install(world, qid="github:x/y", folder="Elsewhere-Longshot", exe="x.x86_64", name="Quest 64: Remixed")
+    first, second = (base.standin(g) for g in quiver.installed(world.data))
+
+    assert (first["name"], first["fs_name"]) == ("Quest 64: Remixed", "Remixed") and second["fs_name"] == "Longshot"
+    assert first["title_key"] == second["title_key"] == "ext:quest64remixed"  # two ports of one game are versions of one title
+    game = quiver.installed(world.data)[0]
+    game.igdb_id = 405460
+    assert base.standin(game)["title_key"] == "igdb:405460"  # the same key the server gives the original game
 
 
 def test_a_game_with_no_record_is_listed_under_a_library_of_its_own_with_an_id_no_server_has(world):

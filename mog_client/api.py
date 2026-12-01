@@ -785,12 +785,19 @@ class MogClient:
         return self.c.post_json("/api/devices/register", body)
 
     def import_game(
-        self, name: str, library_id: int | None = None, port: str | None = None, title: str | None = None, igdb_id: int | None = None
+        self,
+        name: str,
+        library_id: int | None = None,
+        port: str | None = None,
+        title: str | None = None,
+        igdb_id: int | None = None,
+        claim_id: int | None = None,
     ) -> dict:
         """Add a game this person has outside MOG, so its saves can be synced; the same name gives the same entry back.
         `library_id` lists it under that library (only a label: nothing is written into the library's folder). A port or
         recompilation from an external launcher gives its `port` (`<launcher>:<id>`, how the server finds it again) and the original
-        game's `title`/`igdb_id`, so it is its own entry and a version of that game's title.
+        game's `title`/`igdb_id`, so it is its own entry and a version of that game's title. `claim_id` is an entry this person already
+        has for it, made before ports were told apart: the server takes it over instead of making a second one.
         Raises RuntimeError with the server's reason, and for a server too old to know games like this."""
         body: dict = {"name": name}
         if library_id is not None:
@@ -801,6 +808,8 @@ class MogClient:
                 body["title"] = title
             if igdb_id:
                 body["igdb_id"] = igdb_id
+            if claim_id:
+                body["claim_id"] = claim_id
         status, data = self.c.post_json("/api/games/import", body)
         if status in (404, 405):
             raise RuntimeError("this MOG Server is too old to add games from outside MOG: update it")
