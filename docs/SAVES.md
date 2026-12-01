@@ -150,7 +150,8 @@ and nothing else in the folder, however new or changed a file there is (**listed
 
 A port or recompilation can write saves that another port, or the original game, cannot read (this is not known for each game).
 So each game of an external launcher is its own entry on MOG Server, a version of the original game's title, and each save it
-sends carries where it came from: the launcher, the port and its version (`Recompia 0.21.0`).
+sends carries where it came from: the launcher, the port's own name and its version (`Recompia 0.21.0`), while the game is listed
+under its real name.
 
 - The list of saves shows it (`desktop [Recompia 0.21.0]: 2026-12-01 14:00 (quit, 3 files)`).
 - When a save is about to be put in (the newer one at the start, the ones offered after an install, the conflict when a game is

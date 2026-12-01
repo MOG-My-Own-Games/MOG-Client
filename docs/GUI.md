@@ -31,9 +31,13 @@ How the window, a game's page and its entries behave. For installing see [INSTAL
     Windows build runs in the one Wine prefix the launcher keeps (`<data>/proton/pfx`).
   - A game nobody started from MOG yet is listed as it is (with the launcher's cover) and its page has Play. The first Play makes its
     entry on MOG Server (what its saves and playing time hang off; this needs the server the first time) and a record here, writes
-    its Steam shortcuts and menu entry, and starts it. From then on it is an ordinary game of the library. A port is **its own
-    entry** there, named as the launcher names it and a version of the original game's title (the launcher says which game it is
-    a port of), so the saves of different ports are told apart (see "Where a save came from" in SAVES.md).
+    its Steam shortcuts and menu entry, and starts it. From then on it is an ordinary game of the library. A game is shown
+    under **its own name** ("The Legend of Zelda: Ocarina of Time"), as the launcher gives it, not the port's ("Hookshot"); the page
+    says which port it is ("Installed by Quiver Launcher: Hookshot"). A port is **its own entry** on the server, called by the game's
+    name and a version of that game's title (matched by the IGDB id the launcher gives, else by name), so two ports of one game are
+    versions of one title and their saves are told apart (see "Where a save came from" in SAVES.md). A game of this kind that was
+    started from MOG before this is registered again once, the next time the server is reachable: its entry is taken over (saves,
+    play time and id stay) and matched again as the real game, which replaces the metadata and cover it had.
   - Its folder is the launcher's: **Move into MOG...** is not offered and **Remove from MOG...** never deletes it.
   - Adding a launcher is one module in `mog_client/external/` that exports a `LAUNCHER` (see `external/base.py`), and a test; the package is scanned, so nothing else
     lists it. Removing one is deleting both. Nothing else in the client names a launcher.
