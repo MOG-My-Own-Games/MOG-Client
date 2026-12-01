@@ -35,8 +35,8 @@ How the window, a game's page and its entries behave. For installing see [INSTAL
     entry** there, named as the launcher names it and a version of the original game's title (the launcher says which game it is
     a port of), so the saves of different ports are told apart (see "Where a save came from" in SAVES.md).
   - Its folder is the launcher's: **Move into MOG...** is not offered and **Remove from MOG...** never deletes it.
-  - Adding a launcher is one module in `mog_client/external/` that exports a `LAUNCHER` (see `external/base.py`), its name in
-    `_MODULES` of `external/__init__.py` and a test; removing one is deleting both. Nothing else in the client names a launcher.
+  - Adding a launcher is one module in `mog_client/external/` that exports a `LAUNCHER` (see `external/base.py`), and a test; the package is scanned, so nothing else
+    lists it. Removing one is deleting both. Nothing else in the client names a launcher.
 - The library chosen in the sidebar is remembered, for the next visit to the library and the next start, instead of
   going back to All games. A library that is gone from the server is forgotten.
 - "Sort and filter" in the sidebar has switches (last played first, installed first, cached first: the games the server
