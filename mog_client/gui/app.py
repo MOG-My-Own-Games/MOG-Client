@@ -822,20 +822,22 @@ class App:
 
     def register_pending_external(self) -> None:
         """Records of external games made before ports were told apart: once, in the background, their server entries are made the port
-        of the real game (see `manager.register_pending_external`), and the list is read again for the names the server gave them."""
-        pending = [r for r in load_library().values() if r.external_id and r.external_registered < EXTERNAL_REGISTRATION]
-        if not pending or self._registering_external or connectivity.is_offline():
-            return
+        of the real game (see `manager.register_pending_external`), and the list is read again for the names the server gave them. Their
+        save places are put on the server's whitelist the same way (`manager.send_external_whitelist`)."""
         games = list(self.external_games)
         self._registering_external = True
 
         def work() -> None:
             try:
-                changed = manager.register_pending_external(self.client(), games)
+                client = self.client()
+                changed = manager.register_pending_external(client, games)
+                manager.send_external_whitelist(client, games)  # the save rules are not part of the list of games: no refresh for them
             finally:
                 self._registering_external = False
             if changed:
                 self.bridge.call.emit(self.refresh)
+        if not manager.pending_external(games) or self._registering_external or connectivity.is_offline():
+            return
 
         self.run_bg(work, on_error=lambda _m: setattr(self, "_registering_external", False))
 
@@ -5611,6 +5613,7 @@ class GamePage(Page):
         self.app.run_bg(work, on_error=lambda m: self.app.bridge.call.emit(lambda: failed(m)))  # the error comes from the worker
 
     def _external_ready(self, rec: InstalledGame, entry: dict) -> None:
+            manager.send_external_whitelist(self.app.client(), [game])  # its save places, for the server and the other computers
         old = self.game["id"]
         if all(g["id"] != entry["id"] for g in self.app.server_games):
             self.app.server_games = [*self.app.server_games, entry]  # the server's next list has it; until then this does

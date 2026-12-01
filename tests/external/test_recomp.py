@@ -372,3 +372,135 @@ def test_a_record_registered_when_the_server_matched_by_the_ports_own_name_is_re
     assert [r.game_id for r in manager.register_pending_external(Server(), [game])] == [61]
     assert asked == [61] and load_library()[61].external_registered == EXTERNAL_REGISTRATION
     assert manager.register_pending_external(Server(), [game]) == []  # once
+
+
+# --- the places with an `if`, the project's profile and the server's whitelist ---
+
+
+def with_folders(world, folders, **extra):
+    """A game whose own recomplauncher.json lists `folders.saves`."""
+    folder = game_folder(world)
+    (folder / "recomplauncher.json").write_text(json.dumps({"format": 1, "folders": {"saves": folders}}))
+    write(world, {"recompia": record(folder, **extra)}, [])
+    return folder
+
+
+def stamp(path: Path, when: int) -> Path:
+    os.utime(path, (when, when))
+    return path
+
+
+def test_of_the_places_that_exist_the_one_written_last_is_the_game_s_not_the_first(world):
+    old = stamp(put(world.home / ".config/Longshot/saves/save/old.sav"), 1_000_000_000)
+    new = stamp(put(world.home / ".local/share/longshot/save/new.sav"), 1_700_000_000)
+    for p in (old, new):
+        stamp(p.parent, p.stat().st_mtime)
+    with_folders(world, [
+        {"if": "{config}/Longshot/saves/save", "path": "{config}/Longshot/saves/save"},
+        {"if": "{local}/longshot/save", "path": "{local}/longshot/save"},
+        {"path": "{config}/Longshot/saves"},
+    ])
+
+    (game,) = recomp.installed(world.data)
+
+    assert game.keys == ["xdg-data/longshot/save"]  # the first by the list is the older one
+
+
+def test_a_place_that_is_not_there_is_not_chosen_and_the_fallback_is_taken_when_none_is(world):
+    put(world.home / ".config/Longshot/saves/save/a.sav")
+    with_folders(world, [
+        {"if": "{local}/longshot/save", "path": "{local}/longshot/save"},
+        {"if": "{config}/Longshot/saves/save", "path": "{config}/Longshot/saves/save"},
+        {"path": "{config}/Longshot/saves"},
+    ])
+    assert recomp.installed(world.data)[0].keys == ["xdg-config/Longshot/saves/save"]
+
+    (world.home / ".config/Longshot/saves/save/a.sav").unlink()
+    (world.home / ".config/Longshot/saves/save").rmdir()
+    assert recomp.installed(world.data)[0].keys == ["xdg-config/Longshot/saves"]  # none exists: the one with no `if`
+
+
+def test_a_list_with_no_if_is_every_place_in_it(world):
+    with_folders(world, [{"path": "{config}/A"}, {"path": "{local}/b"}])
+
+    assert recomp.installed(world.data)[0].keys == ["xdg-config/A", "xdg-data/b"]
+
+
+def test_a_folder_inside_another_one_in_the_list_is_not_taken_twice(world):
+    with_folders(world, [{"path": "{config}/Longshot/saves"}, {"path": "{config}/Longshot/saves/save"}])
+
+    assert recomp.installed(world.data)[0].keys == ["xdg-config/Longshot/saves"]
+
+
+def test_a_game_the_catalog_has_no_launcher_for_is_read_from_the_profile_the_launcher_kept(world):
+    folder = game_folder(world, name="longshot")
+    write(world, {"longshot": record(folder, id="longshot", name="Longshot")}, [])
+    catalog = json.loads((world.data / "cache" / "pc-catalog.json").read_text())
+    catalog["apps_min"] = [{"apps": [{"id": "longshot", "name": "Longshot", "game": "Ocarina", "host": "forgejo", "repo": "git.example/Owner/Longshot"}]}]
+    (world.data / "cache" / "pc-catalog.json").write_text(json.dumps(catalog))
+    put(world.data / "cache" / "repo-profiles" / "forgejo_git.example__Owner__Longshot.json", json.dumps({"folders": {"saves": [{"path": "{config}/Longshot/saves"}]}}).encode())
+    recomp._cache.clear()
+
+    (game,) = recomp.installed(world.data)
+
+    assert game.keys == ["xdg-config/Longshot/saves"]
+
+
+def test_a_pattern_stays_one_in_what_goes_on_the_whitelist_and_is_its_files_in_what_is_taken(world):
+    folder = game_folder(world)
+    put(folder / "data/MemoryCard0.raw")
+    put(folder / "data/MemoryCard1.raw")
+    write(world, {"recompia": record(folder, save_place="{install}/data/MemoryCard*.raw")}, [])
+
+    (game,) = recomp.installed(world.data)
+
+    assert game.rules == ["game/data/MemoryCard*.raw"]
+    assert game.keys == ["game/data/MemoryCard0.raw", "game/data/MemoryCard1.raw"]
+
+
+class Rules:
+    def __init__(self, fail=None):
+        self.sent, self.fail = [], fail
+
+    def add_save_rules(self, game_id, kind, paths):
+        if self.fail:
+            raise RuntimeError(self.fail)
+        self.sent.append((game_id, kind, list(paths)))
+        return {"blacklist": [], "whitelist": list(paths)}
+
+
+def test_the_places_a_launcher_names_go_on_the_servers_whitelist_once(world):
+    game = adopt(world)
+    manager.adopt_external_game(game, {"id": 61, "name": "Pokemon Pokopia"})
+    server = Rules()
+
+    changed = manager.send_external_whitelist(server, [game])
+    again = manager.send_external_whitelist(server, [game])
+
+    assert [r.game_id for r in changed] == [61] and again == []
+    assert server.sent == [(61, "whitelist", game.keys)]
+    assert load_library()[61].external_whitelisted == game.keys
+
+
+def test_only_what_is_new_in_what_the_launcher_names_is_sent_later(world):
+    game = adopt(world)
+    manager.adopt_external_game(game, {"id": 61, "name": "Pokemon Pokopia"})
+    server = Rules()
+    manager.send_external_whitelist(server, [game])
+    game.keys = [*game.keys, "xdg-data/Recompia/more"]
+    game.rules = []
+
+    manager.send_external_whitelist(server, [game])
+
+    assert server.sent[-1] == (61, "whitelist", ["xdg-data/Recompia/more"])
+
+
+def test_a_server_that_refuses_or_is_out_of_reach_leaves_the_places_to_send_next_time(world):
+    game = adopt(world)
+    manager.adopt_external_game(game, {"id": 61, "name": "Pokemon Pokopia"})
+
+    assert manager.send_external_whitelist(Rules(fail="this MOG Server is too old for save rules: update it"), [game]) == []
+    assert load_library()[61].external_whitelisted == []
+    assert [r.game_id for r in manager.pending_external([game])] == [61]
+    manager.send_external_whitelist(Rules(), [game])
+    assert manager.pending_external([game]) == []

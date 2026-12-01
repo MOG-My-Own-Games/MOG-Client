@@ -145,6 +145,12 @@ and nothing else in the folder, however new or changed a file there is (**listed
 - **Recomp Launcher** says where each game writes its saves: the place it set or you chose there, and the ones the game's developer
   lists (`{install}`, `{data}` is `{install}/recompdata`, `{local}`, `{config}`, `{documents}`, `{home}`; a `*` names the files
   it matches today). MOG takes what it can name without guessing; a place it cannot (`{pad}`, a folder outside your own) is left out.
+  Where a game lists places with an `if` (the places of its earlier and later versions), the launcher keeps the first that exists; MOG
+  takes the one **written last** of those that exist, so an old place an earlier version left is not taken for the saves. A game the
+  catalog says nothing of is read from the project's own file that the launcher kept.
+- **The places a launcher names are put on the server's whitelist** of the game (Define saves: "Always back it up"), as it names them
+  (a `*` stays a pattern), once and whenever it names a new one: the server and your other computers know them, and a backup never
+  leaves them out as a cache or a log file. This holds for Quiver's known ports too.
 
 ## Where a save came from
 

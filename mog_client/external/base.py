@@ -37,6 +37,9 @@ class ExternalGame:
     target: str = "linux"
     prefix: Path | None = None
     keys: list[str] = field(default_factory=list)  # where its saves are, when known
+    # The same places as the launcher names them, a pattern kept as one (`game/data/*.raw`): what goes on the server's whitelist of the
+    # game. `keys` holds the files such a pattern matches now, which is what is taken. Empty when it is the same as `keys`.
+    rules: list[str] = field(default_factory=list)
     port_name: str = ""
     # The command that asks the launcher to start this game (`recomplauncher --play id`), so the launcher does it its own way and
     # the game is never run from its program behind the launcher's back. Empty when the launcher's own program was not found: the

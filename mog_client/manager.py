@@ -963,6 +963,50 @@ def register_external_game(client, game: ExternalGame, claim: int | None = None)
     return client.import_game(game.port_label, port=game.port_key, title=game.name, igdb_id=game.igdb_id, claim_id=claim)
 
 
+WHITELIST_CHUNK = 100
+
+
+def pending_external(games: list[ExternalGame]) -> list[InstalledGame]:
+    """The records of games their launcher lists that have still to be registered with the server, or whose save places are not all on
+    its whitelist yet."""
+    by_id = {(g.launcher, g.id): g for g in games}
+    out = []
+    for rec in load_library().values():
+        game = by_id.get((rec.external_launcher or "", rec.external_id or ""))
+        if game is not None and (
+            rec.external_registered < EXTERNAL_REGISTRATION or any(k not in rec.external_whitelisted for k in [*game.rules, *game.keys])
+        ):
+            out.append(rec)
+    return out
+
+
+def send_external_whitelist(client, games: list[ExternalGame]) -> list[InstalledGame]:
+    """Put the save places each launcher names for its games on the server's whitelist of the game, as the launcher names them (a
+    pattern stays one), so the server and the other computers know them and a backup never leaves them out as a cache or a log. Only
+    what is new since last time is sent. Returns the records that changed; a place the server refuses, or a server out of reach, is
+    left for the next time."""
+    by_id = {(g.launcher, g.id): g for g in games}
+    changed = []
+    for rec in list(load_library().values()):
+        game = by_id.get((rec.external_launcher or "", rec.external_id or ""))
+        if game is None:
+            continue
+        wanted = list(dict.fromkeys([*(game.rules or game.keys), *game.keys]))
+        fresh = [k for k in wanted if k not in rec.external_whitelisted]
+        if not fresh:
+            continue
+        try:
+            for i in range(0, len(fresh), WHITELIST_CHUNK):
+                client.add_save_rules(rec.game_id, "whitelist", fresh[i : i + WHITELIST_CHUNK])
+        except RuntimeError as e:
+            logstore.warning(f"Could not put the saves of {rec.name} on the whitelist of MOG Server: {e}")
+            continue
+        _update(rec, external_whitelisted=[*rec.external_whitelisted, *fresh])
+        logstore.info(f"{rec.name}: {len(fresh)} save place{'' if len(fresh) == 1 else 's'} of {game.launcher} put on the server's whitelist")
+        changed.append(rec)
+    return changed
+
+
 def register_pending_external(client, games: list[ExternalGame]) -> list[InstalledGame]:
     """The records made before ports were told apart (`external_registered` off) whose game its launcher still lists: each is
     registered, so its server entry is the port of the real game, and takes the name the server gives it. Returns the records that

@@ -276,6 +276,9 @@ class InstalledGame:
     # What asks the launcher to start this game (`ExternalGame.launch`): the game is started by it and not by its program, so the launcher
     # does it its own way. None when the launcher's program was not found, and the game's program is started as before.
     external_launch: list[str] | None = None
+    # The places the launcher names for its saves that were put on the server's whitelist of the game (`manager.send_external_whitelist`),
+    # so a change in what the launcher says is only sent once.
+    external_whitelisted: list[str] = field(default_factory=list)
     explicit_saves: bool = False
     # A game that runs in the browser, against a server of its own on this machine (see webgame.py): the address it is served at
     # and what its launcher takes to start without opening the person's browser. MOG opens a browser profile of its own for it, in
