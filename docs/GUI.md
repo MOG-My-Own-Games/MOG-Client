@@ -5,6 +5,8 @@ How the window, a game's page and its entries behave. For installing see [INSTAL
 
 ## The library
 
+- The window fills the screen in the Steam Deck's Gaming Mode and is a window everywhere else, Desktop Mode of a Deck included, even
+  when the client was started from Steam there (Steam sets `SteamDeck=1` in both). `MOG_WINDOWED=1` keeps it a window in Gaming Mode too.
 - The sidebar on the left holds the library filter and what is going on in the background; it stays put while the games
   scroll. L2 opens it; with it open and the pad on the games L2 moves the pad onto it, and with the pad on it L2 closes it.
   R2 from the sidebar goes to the games and leaves it open; B (Esc) from the sidebar is back to the games, and from the games it closes the sidebar. The row the pad is on has a white

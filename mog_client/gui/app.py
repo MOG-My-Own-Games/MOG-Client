@@ -298,6 +298,15 @@ def is_deck() -> bool:
     return os.environ.get("SteamDeck") == "1" or os.environ.get("SteamGamepadUI") is not None
 
 
+def gaming_mode() -> bool:
+    """Whether the client runs in the Deck's Gaming Mode, which is where it fills the screen. `SteamDeck=1` only says it is a Deck and
+    Steam sets it in Desktop Mode too (a client started from Steam there is a window like any other); `SteamGamepadUI` is Steam in
+    its gamepad interface, and the Gaming Mode session has no desktop of its own (or is called gamescope)."""
+    if os.environ.get("SteamGamepadUI") is not None:
+        return True
+    return os.environ.get("SteamDeck") == "1" and os.environ.get("XDG_CURRENT_DESKTOP", "").strip().lower() in ("", "gamescope")
+
+
 class App:
     """Shared state: settings, server data, running installs."""
 
@@ -825,6 +834,8 @@ class App:
         of the real game (see `manager.register_pending_external`), and the list is read again for the names the server gave them. Their
         save places are put on the server's whitelist the same way (`manager.send_external_whitelist`)."""
         games = list(self.external_games)
+        if not manager.pending_external(games) or self._registering_external or connectivity.is_offline():
+            return
         self._registering_external = True
 
         def work() -> None:
@@ -836,8 +847,6 @@ class App:
                 self._registering_external = False
             if changed:
                 self.bridge.call.emit(self.refresh)
-        if not manager.pending_external(games) or self._registering_external or connectivity.is_offline():
-            return
 
         self.run_bg(work, on_error=lambda _m: setattr(self, "_registering_external", False))
 
@@ -5604,6 +5613,7 @@ class GamePage(Page):
             entry = manager.register_external_game(self.app.client(), game)
             users = selfsteam.accounts(settings) if settings.steam_decided else []
             rec = manager.adopt_external_game(game, entry, users, settings.launcher)
+            manager.send_external_whitelist(self.app.client(), [game])  # its save places, for the server and the other computers
             self.app.bridge.call.emit(lambda: self._external_ready(rec, entry))
 
         def failed(message: str) -> None:
@@ -5613,7 +5623,6 @@ class GamePage(Page):
         self.app.run_bg(work, on_error=lambda m: self.app.bridge.call.emit(lambda: failed(m)))  # the error comes from the worker
 
     def _external_ready(self, rec: InstalledGame, entry: dict) -> None:
-            manager.send_external_whitelist(self.app.client(), [game])  # its save places, for the server and the other computers
         old = self.game["id"]
         if all(g["id"] != entry["id"] for g in self.app.server_games):
             self.app.server_games = [*self.app.server_games, entry]  # the server's next list has it; until then this does
@@ -9029,7 +9038,7 @@ def run_gui(link: str | None = None) -> int:
         protocol.register(client_command())  # so the web UI's Install button finds this client
     except (OSError, ImportError) as e:
         logstore.warning(f"Could not register the mog:// handler: {e}")
-    if is_deck():
+    if gaming_mode() and not os.environ.get("MOG_WINDOWED"):
         win.showFullScreen()
     else:
         win.show()
