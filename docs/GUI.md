@@ -37,8 +37,16 @@ How the window, a game's page and its entries behave. For installing see [INSTAL
     name and a version of that game's title (matched by the IGDB id the launcher gives, else by name), so two ports of one game are
     versions of one title and their saves are told apart (see "Where a save came from" in SAVES.md). A game of this kind that was
     started from MOG before this is registered again once, the next time the server is reachable: its entry is taken over (saves,
-    play time and id stay) and matched again as the real game, which replaces the metadata and cover it had.
+    play time and id stay) and matched again as the real game, which replaces the metadata and cover it had. A record that was registered when the server still matched a port by its own name (it
+    found "Pokopia Recomp" instead of the game) is registered once more, with the same effect.
   - Its folder is the launcher's: **Move into MOG...** is not offered and **Remove from MOG...** never deletes it.
+  - **The launcher starts it**, not the game's program: Play, the menu entry and the Steam shortcut run the launcher's own command
+    for the game (Recomp Launcher `--play <id>`, Quiver 4 `--launch <id>`, Quiver 3 `--run <folder>`), so it runs the game its own
+    way. MOG finds the launcher's program from its menu entries (an AppImage), the system or its Flatpak; when it is not found,
+    or was moved away, the game's program is started as before. Launch arguments set in MOG are not passed on: the launcher keeps
+    those (its variables, `NAME=value`, still are). Saves, play time and the end of the game are followed as for any game.
+  - The names, covers and descriptions that arrive before the first Play are kept on disk, so they show at once; a cover its host
+    no longer has is not asked for again until the client restarts.
   - Adding a launcher is one module in `mog_client/external/` that exports a `LAUNCHER` (see `external/base.py`), and a test; the package is scanned, so nothing else
     lists it. Removing one is deleting both. Nothing else in the client names a launcher.
 - The library chosen in the sidebar is remembered, for the next visit to the library and the next start, instead of
