@@ -58,6 +58,10 @@ def normalize_base(base: str) -> str:
     return base if not base or "://" in base else f"http://{base}"
 
 
+# `/api/games/-12/...`: a game id the server cannot have (see `external.virtual_id`).
+NOT_THE_SERVERS = re.compile(r"^/api/games/-\d+(?:[/?]|$)")
+
+
 class Client:
     def __init__(self, base: str, user: str, pw: str, timeout: float = 30.0, offline_aware: bool = True):
         self.base = normalize_base(base)
@@ -85,6 +89,10 @@ class Client:
         data: bytes | None = None,
     ) -> tuple[int, bytes, dict]:
         """`body` is sent as JSON; `data` is sent as it is (the caller says its type in `headers`)."""
+        if NOT_THE_SERVERS.match(path):
+            # A game of an external launcher that has no entry on the server yet is listed under a negative id the server never gave:
+            # asking it only costs a round trip (a second or two on the Deck) for the 422 that comes back.
+            return 404, b"", {}
         if self.offline_aware and connectivity.is_offline():
             raise RuntimeError(OFFLINE)  # no waiting for a server known to be out of reach
         url = self.base + path

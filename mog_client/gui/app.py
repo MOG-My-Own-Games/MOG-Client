@@ -111,6 +111,7 @@ from mog_client import played as played_at
 from mog_client import playtime
 from mog_client.api import fetch_url, fmt_bytes, safe_dirname
 from mog_client.config import (
+    EXTERNAL_REGISTRATION,
     InstalledGame,
     Settings,
     data_dir,
@@ -312,6 +313,7 @@ class App:
         self.server_games: list[dict] = []  # the list as the server sent it, before the games of the external launchers are put among them
         self.external_games: list[ExternalGame] = []  # what the external launchers (Quiver, RecompLauncher...) installed, while their libraries are on
         self._registering_external = False
+        self._cover_failed: set[str] = set()  # covers of external games their host did not give, until the client is restarted
         self.stopping: set[int] = set()  # installs asked to stop, still winding down
         self.no_space: set[int] = set()  # installs whose disk is full: paused until there is room
         self.stages: dict[int, str] = {}  # installs past their last byte: what they are doing now (manager.STAGE_*)
@@ -821,7 +823,7 @@ class App:
     def register_pending_external(self) -> None:
         """Records of external games made before ports were told apart: once, in the background, their server entries are made the port
         of the real game (see `manager.register_pending_external`), and the list is read again for the names the server gave them."""
-        pending = [r for r in load_library().values() if r.external_id and not r.external_registered]
+        pending = [r for r in load_library().values() if r.external_id and r.external_registered < EXTERNAL_REGISTRATION]
         if not pending or self._registering_external or connectivity.is_offline():
             return
         games = list(self.external_games)
@@ -842,17 +844,33 @@ class App:
         one it does)."""
         wanted = [g for g in self.games.values() if g.get("external") and g.get("cover_path") and (g["id"] < 0 or not g.get("igdb_metadata"))]
 
+        def cache_of(game: dict) -> Path:
+            return data_dir() / "covers" / f"{game['id']}-{hashlib.sha1(game['cover_path'].encode()).hexdigest()[:10]}.img"
+
         def work() -> None:
-            client = self.client()
-            for game in wanted:
-                url = game["cover_path"]
-                cache = data_dir() / "covers" / f"{game['id']}-{hashlib.sha1(url.encode()).hexdigest()[:10]}.img"
+            missing = []
+            for game in wanted:  # what is on disk first, at once; the network is only for what is not
                 try:
-                    blob = self._image(cache, f"/api/games/{game['id']}/cover", url, client)
+                    self.bridge.cover.emit(game["id"], cache_of(game).read_bytes())
+                except OSError:
+                    if game["cover_path"] not in self._cover_failed:
+                        missing.append(game)
+            if not missing:
+                return
+            client = self.client()
+
+            def fetch(game: dict) -> None:
+                try:
+                    blob = self._image(cache_of(game), f"/api/games/{game['id']}/cover", game["cover_path"], client)
                 except (OSError, RuntimeError):
-                    continue
-                if blob is not None:
+                    blob = None
+                if blob is None:
+                    self._cover_failed.add(game["cover_path"])  # a picture its host no longer has is not asked for at every refresh
+                else:
                     self.bridge.cover.emit(game["id"], blob)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:  # one slow host does not hold the others up
+                list(pool.map(fetch, missing))
 
         if wanted:
             self.run_bg(work, on_error=lambda _m: None)
@@ -7697,7 +7715,7 @@ class MainWindow(QMainWindow):
             self.library.set_libraries(libraries)
             self.library.show_loading(False)
             self.refresh_items()
-            self.app.load_cached_covers(games)
+            self.app.load_cached_covers(list(self.app.games.values()))  # the external games too, whose covers are not the server's
         user = snapshot.load_user(settings.base)
         if user:
             self.set_user(*user)
