@@ -13,20 +13,30 @@ How the window, a game's page and its entries behave. For installing see [INSTAL
 - The sidebar's sections (active installs, libraries, sort and filter) fold with a click, Enter or A on their heading, and
   stay folded between runs. Where the sidebar is too short for all of them the active installs keep their room first, then
   the libraries, then the sort and filter list.
-- **Quiver Launcher** (native ports and recompilations such as Zelda 64: Recompiled) has a library of its own at the end of the
-  sidebar's list. When MOG finds Quiver on the computer at the start, it asks once whether to add it (a no is kept); Settings >
-  Library > **Quiver Launcher library** switches it on or off later, and **Quiver data folder** points to it when Quiver is
-  portable or its data was moved (the folder with its `apps.json`, or `installs.json` for Quiver 4). MOG looks beside
-  Quiver 3's AppImage (found from its menu entry or in `~/Applications`, `~/AppImages`, `~/Downloads`...), in
-  `~/.local/share/QuiverLauncher` and, for Quiver 4, in `com.quiverlauncher.app` there. Quiver installs and updates the games, in place and as
-  often as it likes; MOG only lists what it installed, so a game Quiver removes or moves is followed or leaves the library.
-  - A game nobody started from MOG yet is listed as it is (with Quiver's cover) and its page has Play. The first Play makes its
-    entry on MOG Server (what its saves and playing time hang off, listed there like any game added from outside MOG; this
-    needs the server the first time) and a record here, writes its Steam shortcuts and menu entry, and starts it. From then on
-    it is an ordinary game of the library.
-  - Its folder is Quiver's: **Move into MOG...** is not offered and **Remove from MOG...** never deletes it.
-  - A Windows-only port on Linux is started like a game from outside MOG, in the Wine prefix Quiver keeps for it
-    (`<Quiver data>/proton/<folder>`); on Windows the program is started as it is.
+- **External launchers** (Quiver Launcher and Recomp Launcher: native ports and recompilations such as Zelda 64: Recompiled)
+  share one library, **External Launchers**, at the end of the sidebar's list (it is only there when a launcher has a game to show). When MOG
+  finds one on the computer at the start, it asks once whether to add it (a no is kept); Settings > Library > **External
+  launchers** has a switch for each (**Quiver Launcher library**, **Recomp Launcher library**) and a **data folder** button for
+  when the launcher is portable or its data was moved. A game's page says which launcher installed it.
+  The launchers install and update the games, in place and as often as they like; MOG only lists what they installed, so a game
+  a launcher removes or moves is followed or leaves the library. A folder MOG keeps itself (a game it installed, or added from
+  outside MOG) is not listed again.
+  - **Quiver Launcher** (the folder with its `apps.json`, or `installs.json` for Quiver 4): MOG looks beside Quiver 3's AppImage
+    (found from its menu entry or in `~/Applications`, `~/AppImages`, `~/Downloads`...), in `~/.local/share/QuiverLauncher` and, for
+    Quiver 4, in `com.quiverlauncher.app` there. A Windows-only port on Linux is started like a game from outside MOG, in the
+    Wine prefix Quiver keeps for it (`<Quiver data>/proton/<folder>`); on Windows the program is started as it is.
+  - **Recomp Launcher** (the folder with its `library.json`): `com.recomplauncher.app` in the user's data folder, or the
+    Flatpak's own. Names, covers and descriptions come from the catalog it keeps there, the program from its install record, the
+    saves from the places it and the game's developer list (see "Games an external launcher keeps up to date" in SAVES.md). A
+    Windows build runs in the one Wine prefix the launcher keeps (`<data>/proton/pfx`).
+  - A game nobody started from MOG yet is listed as it is (with the launcher's cover) and its page has Play. The first Play makes its
+    entry on MOG Server (what its saves and playing time hang off; this needs the server the first time) and a record here, writes
+    its Steam shortcuts and menu entry, and starts it. From then on it is an ordinary game of the library. A port is **its own
+    entry** there, named as the launcher names it and a version of the original game's title (the launcher says which game it is
+    a port of), so the saves of different ports are told apart (see "Where a save came from" in SAVES.md).
+  - Its folder is the launcher's: **Move into MOG...** is not offered and **Remove from MOG...** never deletes it.
+  - Adding a launcher is one module in `mog_client/external/` that exports a `LAUNCHER` (see `external/base.py`), its name in
+    `_MODULES` of `external/__init__.py` and a test; removing one is deleting both. Nothing else in the client names a launcher.
 - The library chosen in the sidebar is remembered, for the next visit to the library and the next start, instead of
   going back to All games. A library that is gone from the server is forgotten.
 - "Sort and filter" in the sidebar has switches (last played first, installed first, cached first: the games the server

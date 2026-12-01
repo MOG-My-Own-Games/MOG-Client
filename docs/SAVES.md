@@ -127,9 +127,9 @@ icon are kept in MOG's data folder (`imports/<game id>`), never in the game's fo
   **Flatpak sandbox** switches this off.
 - macOS is implemented but has not been tried on a Mac.
 
-## Games Quiver Launcher keeps up to date
+## Games an external launcher keeps up to date
 
-A game installed by Quiver Launcher (see "Quiver Launcher" in GUI.md) is a game from outside MOG whose folder is rewritten by
+A game installed by Quiver Launcher or Recomp Launcher (see "External launchers" in GUI.md) is a game from outside MOG whose folder is rewritten by
 its launcher, several times a day: shaders, recompiled files, the program itself. So its saves are **exactly the places named**
 and nothing else in the folder, however new or changed a file there is (**listed saves**):
 
@@ -142,6 +142,21 @@ and nothing else in the folder, however new or changed a file there is (**listed
   the title is not added to yours.
 - What would go up is checked before the archive is made: more than 512 MiB (what the server takes) is refused with the folders
   that weigh most, so a wrongly ticked folder of recompiled files stops at once instead of becoming gigabytes of saves.
+- **Recomp Launcher** says where each game writes its saves: the place it set or you chose there, and the ones the game's developer
+  lists (`{install}`, `{data}` is `{install}/recompdata`, `{local}`, `{config}`, `{documents}`, `{home}`; a `*` names the files
+  it matches today). MOG takes what it can name without guessing; a place it cannot (`{pad}`, a folder outside your own) is left out.
+
+## Where a save came from
+
+A port or recompilation can write saves that another port, or the original game, cannot read (this is not known for each game).
+So each game of an external launcher is its own entry on MOG Server, a version of the original game's title, and each save it
+sends carries where it came from: the launcher, the port and its version (`Recompia 0.21.0`).
+
+- The list of saves shows it (`desktop [Recompia 0.21.0]: 2026-12-01 14:00 (quit, 3 files)`).
+- When a save is about to be put in (the newer one at the start, the ones offered after an install, the conflict when a game is
+  added, **Restore a save...**) and it came from another port or from another version of the game, MOG says so first and asks.
+  What it replaces is copied to a backup either way. Saves of the same port, whatever its version, and saves with no origin
+  (made before this, or by a game that is not a port) are put in as always.
 
 ## Games that run in the browser
 
