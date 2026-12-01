@@ -624,3 +624,53 @@ def test_a_restore_the_server_noted_is_not_listed_twice(ui):
     ui.ui.restore_pick(ui.rec)
     ui.win.choices[0][2](version["id"])
     assert ui.win.local_notices == [] and ui.server.restored_notices
+
+
+PORT = {"launcher": "recomp", "port_id": "recompia", "port_name": "Recompia", "version": "0.21.0"}
+OTHER_PORT = {"launcher": "recomp", "port_id": "pokopia", "port_name": "Pokopia Recomp", "version": "0.2.0"}
+
+
+def port_rec(port=PORT, game_id=7):
+    return InstalledGame(game_id=game_id, name="Pokemon Pokopia", install_dir="/x", external_port=port)
+
+
+def test_a_save_made_by_a_port_names_it_with_its_version(ui):
+    made = {"created_at": "2026-10-04T20:51:30Z", "trigger": "quit", "game_id": 7, "fs_name": "Recompia", "source": PORT}
+
+    assert "[Recompia 0.21.0]" in saves_ui.version_label(made, {"name": "deck"}, own_game_id=7)
+
+
+def test_saves_of_the_same_port_raise_no_doubt_whatever_its_version(ui):
+    made = {"game_id": 7, "source": dict(PORT, version="0.20.0")}
+
+    assert saves_ui.origin_note(made, port_rec()) == ""
+
+
+def test_saves_of_another_port_or_of_the_original_game_are_flagged_for_a_port(ui):
+    other_port = saves_ui.origin_note({"game_id": 8, "source": OTHER_PORT}, port_rec())
+    original = saves_ui.origin_note({"game_id": 3, "fs_name": "Pokemon Pokopia"}, port_rec())
+
+    assert "Pokopia Recomp 0.2.0" in other_port and "Recompia 0.21.0" in other_port
+    assert "made by Pokemon Pokopia" in original and "another version of the game" in original
+
+
+def test_saves_of_a_port_are_flagged_for_the_original_game_and_ones_with_no_origin_are_not_doubted(ui):
+    plain = InstalledGame(game_id=3, name="Pokemon Pokopia", install_dir="/x")
+
+    assert "made by Recompia 0.21.0" in saves_ui.origin_note({"game_id": 7, "source": PORT}, plain)
+    assert saves_ui.origin_note({"game_id": 3}, plain) == ""
+    assert saves_ui.origin_note({"game_id": 7}, port_rec()) == ""  # sent before saves said where they came from
+
+
+def test_putting_back_a_save_of_another_port_asks_first(ui):
+    ui.win.asks = []
+    versions = [{"id": 5, "game_id": 8, "source": OTHER_PORT}, {"id": 6, "game_id": 7, "source": PORT}]
+    restored = []
+    ui.ui._restore = lambda rec, ctx, version_id, *a: restored.append(version_id)
+    rec = port_rec()
+
+    ui.ui._restore_checked(rec, None, 6, versions)
+    ui.ui._restore_checked(rec, None, 5, versions)
+
+    assert restored == [6]  # the same port's goes straight in
+    assert len(ui.win.asks) == 1 and "Pokopia Recomp" in ui.win.asks[0][0]

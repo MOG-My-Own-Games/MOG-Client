@@ -92,12 +92,39 @@ def describe_check(state) -> str:
     return f"{when(state.last_check_at)}: {result}" + (f" ({trigger})" if trigger else "")
 
 
+def origin_name(source: dict | None) -> str:
+    """The port or recompilation that made a save, as the server kept it (`ExternalGame.port`): its name and version."""
+    source = source or {}
+    return f"{source.get('port_name') or source.get('port_id') or ''} {source.get('version') or ''}".strip()
+
+
+def origin_note(version: dict, rec: InstalledGame) -> str:
+    """What to tell the person before a save is put into `rec`, or "" when there is nothing to say. Saves of a port may not work
+    in another port or in the original game, and the other way round: the origin that differs is named. A save with no origin made by
+    the game itself (the same entry) is not doubted: an older client or a game that is not a port sent it."""
+    source, mine = version.get("source"), rec.external_port
+    if source and mine:
+        if (source.get("launcher"), source.get("port_id")) == (mine.get("launcher"), mine.get("port_id")):
+            return ""
+        made, here = origin_name(source), origin_name(mine)
+        return f"These saves were made by {made}, and {rec.name} here is {here}. Saves of another port may not work in it."
+    if source:
+        return f"These saves were made by {origin_name(source)}, and {rec.name} here is not that port. They may not work in it."
+    other = version.get("game_id") not in (None, rec.game_id)
+    if mine and other:
+        made = version.get("fs_name") or version.get("game_name") or "another version of the game"
+        return f"These saves were made by {made}, and {rec.name} here is {origin_name(mine)}. Saves of another version of the game may not work in it."
+    return ""
+
+
 def version_label(version: dict, device: dict, own_game_id: int | None = None) -> str:
-    """One saved version. One made by another version of the game (`own_game_id` is the one installed here) says which."""
+    """One saved version. One made by another version of the game (`own_game_id` is the one installed here) or by a port says which."""
     count = version.get("file_count")
     files = f", {count} file{'' if count == 1 else 's'}" if count is not None else ""
     other = version.get("game_id") not in (None, own_game_id) and own_game_id is not None
-    whose = f" [{version.get('fs_name') or version.get('game_name')}]" if other and (version.get("fs_name") or version.get("game_name")) else ""
+    named = origin_name(version.get("source"))
+    whose = named or (version.get("fs_name") or version.get("game_name") if other else "")
+    whose = f" [{whose}]" if whose else ""
     return f"{device['name']}{whose}: {when(version['created_at'])} ({version.get('trigger', 'sync')}{files})"
 
 
@@ -435,9 +462,10 @@ class SaveSync:
     def _offer(self, rec, ctx, newer, pending: bool, go) -> None:
         if newer is not None:
             version, device = newer
+            note = origin_note(version, rec)
             self.win.choose(
                 "A newer save exists",
-                f"{device['name']} saved {rec.name} on {when(version['created_at'])}. Use it on this machine? "
+                f"{device['name']} saved {rec.name} on {when(version['created_at'])}. {note + ' ' if note else ''}Use it on this machine? "
                 "What it replaces is copied to a backup first.",
                 [
                     ("Use it", "use"),
@@ -658,9 +686,18 @@ class SaveSync:
             "Restore which save?",
             f"Put a saved version of {rec.name} back on this machine. What it replaces is copied to a backup first.",
             [(version_label(v, d, rec.game_id), v["id"]) for v, d in rows],
-            lambda version_id: self._restore(rec, ctx, version_id),
+            lambda version_id: self._restore_checked(rec, ctx, version_id, [v for v, _d in rows]),
             game=rec.game_id,
         )
+
+    def _restore_checked(self, rec, ctx, version_id, versions: list[dict]) -> None:
+        """Put a save back, asking first when another port (or the original game) made it: it may not work in this one."""
+        version = next((v for v in versions if v["id"] == version_id), None)
+        note = origin_note(version, rec) if version else ""
+        if note:
+            self.win.ask(f"{note} Put them in anyway? What they replace is copied to a backup first.", lambda: self._restore(rec, ctx, version_id), game=rec.game_id)
+        else:
+            self._restore(rec, ctx, version_id)
 
     def offer_after_install(self, rec: InstalledGame) -> None:
         """A just-installed game: put back the newest saves another machine left, if the user wants."""
@@ -683,7 +720,7 @@ class SaveSync:
             "Saves from another machine",
             f"The server has saves of {rec.name}. Put one on this machine now?",
             options,
-            lambda version_id: self._restore(rec, ctx, version_id) if version_id is not SKIP else None,
+            lambda version_id: self._restore_checked(rec, ctx, version_id, [v for v, _d in rows]) if version_id is not SKIP else None,
             skip="Skip",
             game=rec.game_id,
         )

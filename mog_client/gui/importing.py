@@ -20,7 +20,7 @@ from mog_client.saves import importer, native, sync
 from mog_client.saves import prefix as prefixes
 from mog_client.saves.locations import GAME_KEY, native_key, sandbox_of
 from mog_client.saves.runner import make_context
-from mog_client.gui.saves_ui import saves_folder_note
+from mog_client.gui.saves_ui import origin_note, saves_folder_note
 from mog_client.saves.state import load_state
 
 NEW_ENTRY, BROWSE, NEW_PREFIX, ANOTHER_FOLDER = "*new*", "*browse*", "*new-prefix*", "*another*"
@@ -561,8 +561,9 @@ class ImportFlow:
 
             self.app.run_bg(work, on_error=lambda m: self.app.bridge.error.emit(f"Could not send the saves: {m}"))
 
+        note = origin_note(outcome.version, rec)
         self.win.ask(
-            f"{rec.name} has saves here, and {outcome.from_device} left others on the server.\n"
+            f"{rec.name} has saves here, and {outcome.from_device} left others on the server.\n{note + chr(10) if note else ''}"
             "Yes: use the ones from the server (the files here are copied to a backup first).\n"
             "No: keep the ones here and send them.",
             use_theirs,
