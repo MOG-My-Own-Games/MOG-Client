@@ -370,3 +370,33 @@ def test_a_windows_port_of_quiver_3_gets_a_prefix_of_mogs_own_never_one_in_quive
 
     assert Path(rec.prefix).is_relative_to(v3world.tmp) and not Path(rec.prefix).is_relative_to(root)
     assert Path(rec.prefix).name == "pfx" and rec.target == "windows"
+
+
+# --- starting a game through Quiver ---
+
+
+def test_quiver_4_is_asked_to_launch_the_game_by_its_id(world):
+    app = put(world.home / "Applications/Quiver Launcher_4.0.1_amd64.AppImage", b"\x7fELF")
+    install(world)
+
+    (game,) = quiver.installed(world.data)
+
+    assert game.launch == [str(app), "--launch", QUEST]
+
+
+def test_quiver_3_is_asked_to_run_the_game_by_its_folder_beside_its_own_data(v3world):
+    app = put(v3world.v3 / "QuiverLauncher-linux-x64.AppImage", b"\x7fELF")
+    v3_install(v3world)
+
+    (game,) = quiver.installed(v3world.v3)
+
+    assert game.launch == [str(app), "--run", "BladeArenaII-BladeArenaIIRecomp"]
+
+
+def test_an_appimage_that_does_not_say_which_quiver_it_is_is_not_started_by_guessing(world):
+    put(world.home / "Applications/Quiver.AppImage", b"\x7fELF")
+    install(world)
+
+    (game,) = quiver.installed(world.data)
+
+    assert game.launch == []

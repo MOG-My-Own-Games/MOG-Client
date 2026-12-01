@@ -14,7 +14,7 @@ from typing import Callable
 
 from mog_client import launchargs, logstore, steam, steaminput, webgame
 from mog_client.api import Client, MogClient, safe_dirname
-from mog_client.config import InstalledGame, Settings, load_library, load_settings, save_library
+from mog_client.config import EXTERNAL_REGISTRATION, InstalledGame, Settings, load_library, load_settings, save_library
 from mog_client.grouping import keyboard_only
 from mog_client.installdirs import (
     default_root,
@@ -971,7 +971,7 @@ def register_pending_external(client, games: list[ExternalGame]) -> list[Install
     changed = []
     for rec in list(load_library().values()):
         game = by_id.get((rec.external_launcher or "", rec.external_id or ""))
-        if game is None or rec.external_registered:
+        if game is None or rec.external_registered >= EXTERNAL_REGISTRATION:
             continue
         try:
             entry = register_external_game(client, game, claim=rec.game_id)
@@ -983,7 +983,7 @@ def register_pending_external(client, games: list[ExternalGame]) -> list[Install
             # stays as it is, to try again later.
             logstore.warning(f"MOG Server did not take over the entry of {rec.name}: it is not changed here")
             continue
-        _update(rec, name=entry.get("name") or rec.name, external_port=game.port, external_registered=True)
+        _update(rec, name=entry.get("name") or rec.name, external_port=game.port, external_registered=EXTERNAL_REGISTRATION)
         changed.append(rec)
     return changed
 
@@ -1000,8 +1000,8 @@ def adopt_external_game(game: ExternalGame, entry: dict, steam_users: list[Path]
         # in its own data folder, never in the launcher's.
         prefix = entries_dir(rec) / PREFIX_DIR
     _update(
-        rec, external_id=game.id, external_launcher=game.launcher, external_port=game.port, external_registered=True,
-        explicit_saves=True, prefix=str(prefix) if prefix else None,
+        rec, external_id=game.id, external_launcher=game.launcher, external_port=game.port, external_registered=EXTERNAL_REGISTRATION,
+        external_launch=game.launch or None, explicit_saves=True, prefix=str(prefix) if prefix else None,
     )
     importer_remember(rec, game.keys, prefix)
     if game.executable:
@@ -1026,7 +1026,7 @@ def follow_external(games: list[ExternalGame]) -> list[InstalledGame]:
         game = by_id.get((rec.external_launcher or "", rec.external_id or ""))
         if game is None:
             continue
-        wanted = {"install_dir": str(game.folder), "external_port": game.port}
+        wanted = {"install_dir": str(game.folder), "external_port": game.port, "external_launch": game.launch or None}
         if game.executable and str(game.executable) != rec.executable:
             wanted["executable"] = str(game.executable)
         if game.prefix and str(game.prefix) != rec.prefix:

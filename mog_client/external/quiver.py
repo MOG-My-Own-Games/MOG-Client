@@ -21,14 +21,16 @@ Quiver keeps its data in one folder (`QUIVER_DATA`, else `<program folder>/data`
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
-from mog_client.external.base import ExternalGame, Launcher, read_json
-from mog_client.launcher import list_executables
+from mog_client.external.base import ExternalGame, Launcher, desktop_programs, read_json
+from mog_client.launcher import _flatpak_has, list_executables
 
 KEY = "quiver"
 APP_DIR = "com.quiverlauncher.app"
@@ -68,6 +70,56 @@ def _appimage_folders() -> list[Path]:
         if any("quiver" in n and n.endswith(".appimage") for n in names):
             found.append(folder)
     return list(dict.fromkeys(found))
+
+
+FLATPAK_ID = APP_DIR  # the Flatpak build is named by the app's identifier
+
+
+@functools.lru_cache(maxsize=1)
+def _flatpak_installed() -> bool:
+    return _flatpak_has(FLATPAK_ID)  # asks Flatpak when it has to: once is enough
+
+
+def _line_of(program: Path) -> int | None:
+    """Which Quiver an AppImage is, by how it is named: 3.x ships as `QuiverLauncher-linux-x64.AppImage`, 4.x (Tauri) as
+    `Quiver Launcher_4.0.0_amd64.AppImage`. None for a name that says neither, which is not started by guessing."""
+    name = program.name.lower()
+    if re.search(r"(?:^|[_ -])v?([4-9])\.\d+", name) or "_amd64" in name:
+        return 4
+    if "linux-x64" in name or "linux-arm64" in name:
+        return 3
+    return None
+
+
+def _programs(line: int, data: Path) -> list[list[str]]:
+    """The commands that start Quiver of this line: its AppImage (the one beside its data, for 3.x, which keeps them together, first),
+    a program of the system, or its Flatpak."""
+    found = [p for p in dict.fromkeys([*desktop_programs("quiver"), *_appimages()]) if _line_of(p) == line]
+    found.sort(key=lambda p: p.parent != data)
+    commands = [[str(p)] for p in found]
+    if line == 4:
+        commands += [[path] for name in ("quiver-launcher", "quiver") if (path := shutil.which(name))]
+        if sys.platform != "win32" and shutil.which("flatpak") and _flatpak_installed():
+            commands.append(["flatpak", "run", FLATPAK_ID])
+    return commands
+
+
+def _appimages() -> list[Path]:
+    """The Quiver AppImages in the folders such files usually go to (the folders `_appimage_folders` knows)."""
+    out = []
+    for folder in _appimage_folders():
+        try:
+            out += sorted(p for p in folder.iterdir() if "quiver" in p.name.lower() and p.name.lower().endswith(".appimage") and p.is_file())
+        except OSError:
+            continue
+    return out
+
+
+def _launch(line: int, data: Path, argument: str) -> list[str]:
+    """What asks Quiver to start a game: 3.x `--run <name or folder>`, 4.x `--launch <id>` (the program both keep running while the
+    game does). Nothing when Quiver's own program is not found."""
+    programs = _programs(line, data)
+    return [*programs[0], "--run" if line == 3 else "--launch", argument] if programs else []
 
 
 def default_dirs() -> list[Path]:
@@ -230,6 +282,7 @@ def _installed_v3(data: Path) -> list[ExternalGame]:
             version=_text(folder / "version.txt"),
             cover=str(app.get("appIconUrl") or ""),
             target="windows" if windows else "linux",
+            launch=_launch(3, data, app.get("folderName") or folder.name),
         )
         game.keys = known_saves(game)
         out.append(game)
@@ -267,6 +320,7 @@ def _installed_v4(data: Path) -> list[ExternalGame]:
             cover=str(overrides.get("cover") or art.get("capsule") or ""),
             target="windows" if windows else "linux",
             prefix=(data / "proton" / (install.get("folder") or folder.name)) if windows and sys.platform != "win32" else None,
+            launch=_launch(4, data, qid),
         )
         game.keys = known_saves(game)
         out.append(game)

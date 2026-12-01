@@ -16,13 +16,15 @@ archive keys (`saves/locations.py`). What it cannot name safely is left out: a g
 
 from __future__ import annotations
 
+import functools
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
-from mog_client.external.base import ExternalGame, Launcher, read_json
-from mog_client.launcher import list_executables
+from mog_client.external.base import ExternalGame, Launcher, desktop_programs, read_json
+from mog_client.launcher import _flatpak_has, list_executables
 from mog_client.saves import locations
 
 KEY = "recomp"
@@ -46,6 +48,32 @@ def default_dirs() -> list[Path]:
     # The variable can point into a sandbox the client was started from; RecompLauncher, started from the menu, uses the real one.
     roots = list(dict.fromkeys([*([Path(base)] if os.path.isabs(base) else []), Path.home() / ".local" / "share"]))
     return [*(r / APP_DIR for r in roots), Path.home() / ".var" / "app" / FLATPAK_ID / "data" / APP_DIR]
+
+
+@functools.lru_cache(maxsize=1)
+def _flatpak_installed() -> bool:
+    return _flatpak_has(FLATPAK_ID)  # asks Flatpak when it has to: once is enough
+
+
+def program(data: Path) -> list[str]:
+    """The command that starts RecompLauncher: the program its menu entries name (its AppImage, which is where the package or
+    AppImageLauncher say it is), one of the system, its Flatpak (when its data is that one's), or on Windows its install folder.
+    Empty when none is found."""
+    found = desktop_programs("recomplauncher")
+    if found:
+        return [str(found[0])]
+    if system := shutil.which("recomplauncher"):
+        return [system]
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        try:
+            exes = [p for p in (base / "RecompLauncher").glob("*.exe") if "uninstall" not in p.name.lower()]
+        except OSError:
+            exes = []
+        return [str(sorted(exes, key=lambda p: p.name.lower() != "recomplauncher.exe")[0])] if exes else []
+    if FLATPAK_ID in data.parts and shutil.which("flatpak") and _flatpak_installed():
+        return ["flatpak", "run", FLATPAK_ID]
+    return []
 
 
 def _is_recomp_folder(folder: Path) -> bool:
@@ -79,9 +107,18 @@ def _read_cached(path: Path, default):
 
 
 def _catalog(data: Path) -> dict[str, dict]:
+    """The catalog by id: `apps`, and the newer games it lists apart in `apps_min` (`[{apps: [...]}]`: Longshot is only there)."""
     raw = _read_cached(data / CATALOG_FILE, {})
-    apps = raw.get("apps") if isinstance(raw, dict) else None
-    return {str(a["id"]): a for a in apps if isinstance(a, dict) and a.get("id")} if isinstance(apps, list) else {}
+    if not isinstance(raw, dict):
+        return {}
+    lists = [raw.get("apps")]
+    lists += [part.get("apps") for part in raw.get("apps_min") or [] if isinstance(part, dict)]
+    out: dict[str, dict] = {}
+    for apps in lists:
+        for app in apps if isinstance(apps, list) else []:
+            if isinstance(app, dict) and app.get("id"):
+                out.setdefault(str(app["id"]), app)  # the main list wins over the other where both have a game
+    return out
 
 
 def _text(value) -> str:
@@ -112,6 +149,7 @@ def installed(data: Path) -> list[ExternalGame]:
     if not isinstance(records, dict):
         return []
     catalog = _catalog(data)
+    starter = program(data)
     out = []
     for rid, record in records.items():
         if not isinstance(record, dict) or not _text(record.get("path")):
@@ -140,6 +178,8 @@ def installed(data: Path) -> list[ExternalGame]:
             igdb_id=igdb if isinstance(igdb, int) and igdb > 0 else None,
         )
         game.keys = saves_places(record, entry, game)
+        # `--play <id>` is what the launcher's own shortcuts run: no window, and the launcher is there for as long as the game is.
+        game.launch = [*starter, "--play", str(rid)] if starter else []
         out.append(game)
     return out
 

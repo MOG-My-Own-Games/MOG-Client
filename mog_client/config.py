@@ -184,6 +184,9 @@ def _is_elf(path: str) -> bool:
         return False
 
 
+EXTERNAL_REGISTRATION = 2
+
+
 @dataclass
 class InstalledGame:
     game_id: int
@@ -265,9 +268,14 @@ class InstalledGame:
     external_id: str | None = None
     external_launcher: str | None = None
     external_port: dict | None = None
-    # The server has this game as the port it is (its own entry under the real game's title, see `manager.register_external_game`).
-    # Off for a record made before that: it is registered again once, which makes the server take the old entry over.
-    external_registered: bool = False
+    # How the server was told what this game is (see `manager.register_external_game`): 0 not at all (a record made before ports were told
+    # apart), 1 as a port but matched by the port's own name (the server then found the port itself, not the game: wrong), 2 as now.
+    # A record below `EXTERNAL_REGISTRATION` is registered again once, which has the server match its entry as the game. An older file
+    # holds `true` for 1.
+    external_registered: int = 0
+    # What asks the launcher to start this game (`ExternalGame.launch`): the game is started by it and not by its program, so the launcher
+    # does it its own way. None when the launcher's program was not found, and the game's program is started as before.
+    external_launch: list[str] | None = None
     explicit_saves: bool = False
     # A game that runs in the browser, against a server of its own on this machine (see webgame.py): the address it is served at
     # and what its launcher takes to start without opening the person's browser. MOG opens a browser profile of its own for it, in

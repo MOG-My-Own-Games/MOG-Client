@@ -9,7 +9,7 @@ import pytest
 from fakes import FakeServer
 
 from mog_client import external, manager
-from mog_client.config import Settings, load_library
+from mog_client.config import EXTERNAL_REGISTRATION, Settings, load_library
 from mog_client.external import base, recomp
 from mog_client.saves import importer, sync
 from mog_client.saves.devices import DeviceRecord
@@ -247,7 +247,7 @@ def test_a_save_sent_from_a_port_says_which_port_made_it(world):
 def test_a_record_made_before_ports_were_told_apart_is_registered_once_and_takes_the_servers_name(world):
     game = adopt(world)
     rec = manager.adopt_external_game(game, {"id": 61, "name": "Recompia", "fs_name": "Recompia"})
-    manager._update(rec, external_registered=False, name="Recompia")  # what a record of an older version looks like
+    manager._update(rec, external_registered=0, name="Recompia")  # what a record of an older version looks like
     asked = []
 
     class Server:
@@ -260,13 +260,13 @@ def test_a_record_made_before_ports_were_told_apart_is_registered_once_and_takes
 
     assert [r.game_id for r in changed] == [61] and again == []  # once
     assert asked == [("Recompia", {"port": "recomp:recompia", "title": "Pokemon Pokopia", "igdb_id": 4242, "claim_id": 61})]
-    assert (load_library()[61].name, load_library()[61].external_registered) == ("Pokemon Pokopia", True)
+    assert (load_library()[61].name, load_library()[61].external_registered) == ("Pokemon Pokopia", EXTERNAL_REGISTRATION)
 
 
 def test_a_server_that_does_not_take_the_old_entry_over_leaves_the_record_for_the_next_time(world):
     game = adopt(world)
     rec = manager.adopt_external_game(game, {"id": 61, "name": "Recompia"})
-    manager._update(rec, external_registered=False)
+    manager._update(rec, external_registered=0)
 
     class Older:  # does not know ports: gives the entry back as it was
         def import_game(self, name, **kw):
@@ -282,12 +282,93 @@ def test_a_server_that_does_not_take_the_old_entry_over_leaves_the_record_for_th
 
     for server in (Older(), Off(), Other()):
         assert manager.register_pending_external(server, [game]) == []
-    assert load_library()[61].external_registered is False and load_library()[61].name == "Recompia"
+    assert load_library()[61].external_registered == 0 and load_library()[61].name == "Recompia"
 
 
 def test_a_game_no_longer_listed_by_its_launcher_is_not_registered(world):
     game = adopt(world)
     rec = manager.adopt_external_game(game, {"id": 61, "name": "Recompia"})
-    manager._update(rec, external_registered=False)
+    manager._update(rec, external_registered=0)
 
     assert manager.register_pending_external(SimpleNamespace(), []) == []
+
+
+def test_a_game_only_in_the_catalogs_second_list_is_named_by_it_too(world):
+    folder = game_folder(world, name="longshot")
+    write(world, {"longshot": record(folder, id="longshot", name="Longshot")}, [])
+    catalog = json.loads((world.data / "cache" / "pc-catalog.json").read_text())
+    catalog["apps_min"] = [{"apps": [{"id": "longshot", "name": "Longshot", "game": "The Legend of Zelda: Ocarina of Time", "cover": "https://example.test/l.jpg"}], "min": 1}]
+    (world.data / "cache" / "pc-catalog.json").write_text(json.dumps(catalog))
+    recomp._cache.clear()
+
+    (game,) = recomp.installed(world.data)
+
+    assert (game.name, game.port_name, game.cover) == ("The Legend of Zelda: Ocarina of Time", "Longshot", "https://example.test/l.jpg")
+
+
+def menu_entry(world, program: Path, name="appimagekit_abc-RecompLauncher.desktop"):
+    put(world.home / ".local/share/applications" / name, f"[Desktop Entry]\nName=RecompLauncher\nExec={program} %u\n".encode())
+
+
+def test_the_game_is_started_by_asking_the_launcher_with_play_and_its_id(world):
+    app = put(world.home / "Applications/RecompLauncher_0.90.0_amd64.AppImage", b"\x7fELF")
+    menu_entry(world, app)
+    write(world, {"recompia": record(game_folder(world))}, CATALOG)
+
+    (game,) = recomp.installed(world.data)
+
+    assert game.launch == [str(app), "--play", "recompia"]
+
+
+def test_a_game_is_started_from_its_program_when_the_launchers_own_is_not_found(world, monkeypatch):
+    monkeypatch.setattr(recomp.shutil, "which", lambda name: None)
+    write(world, {"recompia": record(game_folder(world))}, CATALOG)
+
+    (game,) = recomp.installed(world.data)
+
+    assert game.launch == []
+
+
+def test_a_record_keeps_the_launch_command_and_launch_command_uses_it_while_the_launcher_is_there(world):
+    from mog_client import launcher
+
+    app = put(world.home / "Applications/RecompLauncher.AppImage", b"\x7fELF")
+    menu_entry(world, app)
+    game = adopt(world)
+    rec = manager.adopt_external_game(game, {"id": 61, "name": "Pokemon Pokopia"})
+
+    assert rec.external_launch == [str(app), "--play", "recompia"]
+    assert launcher.launch_command(rec) == ([str(app), "--play", "recompia"], {})  # not the game's own program, not through an engine
+    app.unlink()
+    with pytest.raises(RuntimeError, match="no executable"):
+        launcher.launch_command(rec)  # the launcher is gone: the game's program is the way back (this one has none in the test)
+
+
+def test_the_record_follows_the_launchers_program_when_it_moves(world):
+    app = put(world.home / "Applications/RecompLauncher_1.AppImage", b"\x7fELF")
+    menu_entry(world, app)
+    game = adopt(world)
+    manager.adopt_external_game(game, {"id": 61, "name": "Pokemon Pokopia"})
+    moved = put(world.home / "Applications/RecompLauncher_2.AppImage", b"\x7fELF")
+    menu_entry(world, moved)
+    game = adopt(world)
+
+    manager.follow_external([game])
+
+    assert load_library()[61].external_launch == [str(moved), "--play", "recompia"]
+
+
+def test_a_record_registered_when_the_server_matched_by_the_ports_own_name_is_registered_again(world):
+    game = adopt(world)
+    rec = manager.adopt_external_game(game, {"id": 61, "name": "Pokopia Recomp"})
+    manager._update(rec, external_registered=1)  # what an older file holds as `true`
+    asked = []
+
+    class Server:
+        def import_game(self, name, **kw):
+            asked.append(kw["claim_id"])
+            return {"id": 61, "name": "Pokemon Pokopia", "port": kw["port"]}
+
+    assert [r.game_id for r in manager.register_pending_external(Server(), [game])] == [61]
+    assert asked == [61] and load_library()[61].external_registered == EXTERNAL_REGISTRATION
+    assert manager.register_pending_external(Server(), [game]) == []  # once

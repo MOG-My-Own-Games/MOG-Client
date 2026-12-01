@@ -36,3 +36,12 @@ def test_a_record_of_a_quiver_game_is_a_record_of_an_external_game_of_quiver(tmp
     rec = config.load_library()[7]
 
     assert (rec.external_launcher, rec.external_id, rec.explicit_saves) == ("quiver", "github:Quest64Recomp/Quest64Recomp", True)
+
+
+def test_an_older_file_that_says_registered_is_the_first_way_of_registering(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "data_dir", lambda: tmp_path)
+    config.library_path().write_text(json.dumps({"7": {"game_id": 7, "name": "Q", "install_dir": "/q", "external_id": "x", "external_registered": True}}))
+
+    rec = config.load_library()[7]
+
+    assert rec.external_registered == 1 < config.EXTERNAL_REGISTRATION  # it is registered again once

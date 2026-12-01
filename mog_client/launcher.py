@@ -636,6 +636,12 @@ def sandbox_env(game: InstalledGame) -> dict[str, str]:
     return {variables[name]: str(path) for name, path in roots.items() if name in variables}
 
 
+def _launcher_is_there(argv: list[str]) -> bool:
+    """Whether the program that asks an external launcher to start a game is still where it was (an AppImage that was moved or
+    deleted starts nothing: the game's own program is started then)."""
+    return bool(argv) and (Path(argv[0]).is_file() or shutil.which(argv[0]) is not None)
+
+
 def launch_command(
     game: InstalledGame,
     preference: str = "auto",
@@ -649,6 +655,14 @@ def launch_command(
     program in the game's prefix through the same engine. `offline` keeps umu from looking for a newer Steam Linux Runtime
     (what makes it slow to start without internet); a launch script written for Steam or the desktop never passes it.
     `proton_log` has Proton write its own debug log (`steam-*.log`) into the game's folder, which `logsend` sends along."""
+    if program is None and game.external_launch and _launcher_is_there(game.external_launch):
+        # A game of an external launcher (Quiver, RecompLauncher) is started by that launcher, as it would from its own window: its
+        # own way of running it (engine, prefix, arguments), and nothing it does not know about. Its arguments for the game are the
+        # launcher's to keep; the variables among ours are set before it starts.
+        try:
+            return list(game.external_launch), launchargs.env(game.launch_args)
+        except ValueError:
+            raise RuntimeError("a launch argument of this game has a quote that is never closed: edit it and start the game again") from None
     if program is None and not game.executable:
         raise RuntimeError("no executable chosen for this game")
     user_env: dict[str, str] = {}  # the variables among the launch arguments: they are set before the game starts, not passed to it

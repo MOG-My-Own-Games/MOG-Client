@@ -38,6 +38,10 @@ class ExternalGame:
     prefix: Path | None = None
     keys: list[str] = field(default_factory=list)  # where its saves are, when known
     port_name: str = ""
+    # The command that asks the launcher to start this game (`recomplauncher --play id`), so the launcher does it its own way and
+    # the game is never run from its program behind the launcher's back. Empty when the launcher's own program was not found: the
+    # game's program is then started as before.
+    launch: list[str] = field(default_factory=list)
     # The IGDB id of the game, when the launcher says (the server files the port under that game's title).
     igdb_id: int | None = None
 
@@ -85,6 +89,27 @@ class Launcher:
     @property
     def not_found_text(self) -> str:
         return f"{self.name} was not found on this computer."
+
+
+def desktop_programs(*words: str) -> list[Path]:
+    """The programs the menu entries of an application name, for those whose file name has one of `words` (any case): what its
+    `Exec=` line starts, when that is a file. How an AppImage or a package shows where it is."""
+    from mog_client.launcher import desktop_argv  # the launcher module reaches back into this package
+
+    found: list[Path] = []
+    roots = [Path.home() / ".local" / "share" / "applications", Path("/usr/share/applications"), Path("/usr/local/share/applications")]
+    for root in roots:
+        try:
+            entries = sorted(root.glob("*.desktop"))
+        except OSError:
+            continue
+        for entry in entries:
+            if not any(word in entry.name.lower() for word in words):
+                continue
+            argv = desktop_argv(entry)
+            if argv and Path(argv[0]).is_absolute() and Path(argv[0]).is_file():
+                found.append(Path(argv[0]))
+    return list(dict.fromkeys(found))
 
 
 def read_json(path: Path, default):
