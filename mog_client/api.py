@@ -25,6 +25,11 @@ from mog_client import connectivity, logstore, net, trace, videos
 POLL_INTERVAL = 3
 STREAM_TIMEOUT = 30.0  # per socket read, not for the whole transfer
 STREAM_CHUNK = 1024 * 1024
+# A file of the install fetched again (`MogClient.download_file_to`): read in pieces this big, and given up on when a window of this many
+# seconds brings fewer bytes than that, so a link that crawls is tried again from where it is instead of being waited on for good.
+DOWNLOAD_PIECE = 256 * 1024
+DOWNLOAD_STALL_SECONDS = 45.0
+DOWNLOAD_STALL_BYTES = 32 * 1024
 REQUEST_RETRIES = 3
 MANIFEST_INTERVAL = 3
 OFFLINE = "offline: MOG Server is not reachable"
@@ -476,6 +481,61 @@ class MogClient:
         if status != 200:
             raise RuntimeError(extract_error(content, status))
         return content
+
+    def download_file_to(
+        self,
+        game_id: int,
+        path: str,
+        part: Path,
+        session_id: int | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
+        timeout: float = 30.0,
+    ) -> int:
+        """Stream one file of the install into `part`, from where `part` already is (a Range request: the server answers 206, or sends
+        it all again and it starts over), so a big file is never held in memory and a cut connection costs only what was not yet written.
+        Returns the size of `part` once the server has sent everything. `on_progress(written, total)` hears each piece; what it raises
+        stops the download with the half file kept. RuntimeError: the answer was an error, the connection was cut, or it was too
+        slow to be going anywhere (`DOWNLOAD_STALL_*`). The caller checks the result against the file's hash."""
+        encoded = urllib.parse.quote(path, safe="/")
+        endpoint = f"/api/games/{game_id}/install/files/{encoded}"
+        if session_id is not None:
+            endpoint += f"?session_id={session_id}"
+        part.parent.mkdir(parents=True, exist_ok=True)
+        have = part.stat().st_size if part.is_file() else 0
+        headers = {"Accept": "*/*"}
+        if have:
+            headers["Range"] = f"bytes={have}-"
+        req = urllib.request.Request(self.c.base + endpoint, headers=self.c._headers(headers))
+        try:
+            with net.urlopen(req, timeout=timeout) as resp:
+                if resp.status != 206:
+                    have = 0  # the whole file, and not a piece of it: start over
+                total = have + int(resp.headers.get("Content-Length") or 0)
+                written = have
+                window_at, window_bytes = time.monotonic(), 0
+                with open(part, "ab" if have else "wb") as out:
+                    while chunk := resp.read1(DOWNLOAD_PIECE):
+                        out.write(chunk)
+                        written += len(chunk)
+                        window_bytes += len(chunk)
+                        if on_progress:
+                            on_progress(written, total)
+                        now = time.monotonic()
+                        if now - window_at >= DOWNLOAD_STALL_SECONDS:
+                            if window_bytes < DOWNLOAD_STALL_BYTES:
+                                raise RuntimeError(
+                                    f"too slow: {fmt_bytes(window_bytes)} in {DOWNLOAD_STALL_SECONDS:.0f}s ({fmt_bytes(written)} of {fmt_bytes(total)} done)"
+                                )
+                            window_at, window_bytes = now, 0
+                if total and written < total:
+                    raise RuntimeError(f"the download was cut short at {fmt_bytes(written)} of {fmt_bytes(total)}")
+                return written
+        except urllib.error.HTTPError as e:
+            if e.code == 416:  # what is there is all of it, or more: the hash says which
+                return have
+            raise RuntimeError(extract_error(e.read(), e.code)) from e
+        except (OSError, http.client.HTTPException) as e:
+            raise RuntimeError(f"connection error ({self.c.base}): {getattr(e, 'reason', e)}") from e
 
     def stream_manifest(self, game_id: int, session_id: int | None = None) -> dict | None:
         endpoint = f"/api/games/{game_id}/install/stream/manifest"

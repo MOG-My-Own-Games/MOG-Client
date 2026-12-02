@@ -360,6 +360,66 @@ class RepairResult:
     stopped: bool = False
 
 
+REPAIR_TRIES = 4  # tries at one file, each from where the last one got to
+REPAIR_LOG_EVERY = 15.0  # seconds between two lines about a big file coming in
+
+
+def _fetch_again(
+    client: MogClient,
+    game_id: int,
+    entry: dict,
+    local_path: Path,
+    session_id: int | None,
+    log: Callable[[str], None],
+    warn: Callable[[str], None],
+    stop: threading.Event | None,
+) -> bool:
+    """Fetch a file whose hash differs from the server's again, in a half file beside it (`<name>.mog-part`) that is kept between tries
+    and runs of the client, so what came in is not fetched twice. The file takes the place of the old one only once its hash is the
+    server's. A half file that ends up wrong is thrown away and the file fetched whole once more. False when it could not be had right.
+    `_Stopped` when `stop` is set (the half file stays for next time)."""
+    path, size = entry["path"], int(entry.get("size_bytes") or 0)
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    part = local_path.with_name(local_path.name + ".mog-part")
+    if part.is_file() and part.stat().st_size > size > 0:
+        part.unlink()  # longer than the file can be: not a piece of it
+    began, last_said = time.monotonic(), [0.0]
+
+    def progress(written: int, total: int) -> None:
+        if stop is not None and stop.is_set():
+            raise _Stopped
+        now = time.monotonic()
+        if now - last_said[0] >= REPAIR_LOG_EVERY:
+            last_said[0] = now
+            log(f"  {path}: {fmt_bytes(written)} of {fmt_bytes(total or size)}")
+
+    for round_ in range(2):  # the second one is from nothing, after a half file that did not come out right
+        for attempt in range(1, REPAIR_TRIES + 1):
+            try:
+                have = part.stat().st_size if part.is_file() else 0
+                if have:
+                    log(f"  {path}: continuing from {fmt_bytes(have)}")
+                client.download_file_to(game_id, path, part, session_id=session_id, on_progress=progress)
+                break
+            except _Stopped:
+                raise
+            except (RuntimeError, OSError) as e:
+                if attempt == REPAIR_TRIES:
+                    warn(f"  {path}: repair failed after {REPAIR_TRIES} tries: {e}")
+                    return False
+                warn(f"  {path}: {e}: trying again ({attempt}/{REPAIR_TRIES - 1})")
+                time.sleep(min(2.0 * attempt, 10.0))
+        if sha1_of(part) == entry["sha1"]:
+            os.replace(part, local_path)
+            log(f"  {path}: {fmt_bytes(local_path.stat().st_size)} in {time.monotonic() - began:.0f}s")
+            return True
+        part.unlink(missing_ok=True)
+        if round_ == 0:
+            warn(f"  {path}: not the server's file after the download: fetching it whole")
+    warn(f"  {path}: still mismatched after re-download")
+    return False
+
+
 def verify_and_repair(
     client: MogClient,
     game_id: int,
@@ -434,20 +494,19 @@ def verify_and_repair(
             warn(f"  {path}: hash mismatch - re-downloading")
         result.checked += 1
         try:
-            local_path.parent.mkdir(parents=True, exist_ok=True)
-            part = local_path.with_name(local_path.name + ".mog-part")
-            part.write_bytes(client.download_file(game_id, path, session_id=session_id))
-            os.replace(part, local_path)
-        except (RuntimeError, OSError) as e:
+            fetched = _fetch_again(client, game_id, entry, local_path, session_id, log, warn, stop)
+        except _Stopped:
+            result.stopped = True
+            break
+        except OSError as e:
             warn(f"  {path}: repair failed: {e}")
             result.failed.append(path)
             continue
-        if sha1_of(local_path) == entry["sha1"]:
+        if fetched:
             result.repaired += 1
             log(f"  {path}: repaired")
         else:
             result.failed.append(path)
-            log(f"  {path}: still mismatched after re-download")
     if on_progress and not result.stopped:
         on_progress(len(files), len(files))
     if on_bytes and not result.stopped:

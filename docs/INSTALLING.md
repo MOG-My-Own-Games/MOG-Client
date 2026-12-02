@@ -34,6 +34,12 @@ example, `/media/deck/decksd/mog-games`, `/media/deck/decksd2/mog-games` and `/h
   then "Finishing up..." while the files are put in place.
 - Pause works during the check, in the middle of a big file too: the game stays partly installed and the next start checks
   again (the files are already there, so nothing is downloaded).
+- A file that differs from the server's (an installer rewrote it after it was fetched) is fetched again in pieces, never held in
+  memory, into `<name>.mog-part` beside it. The log says how far a big one has come (`project.json: 12.0 MiB of 64.0 MiB`, every
+  15 seconds). A try that is cut, or crawls (under 32 KiB in 45 seconds), is made again from where it got to, up to four times,
+  and what is left of a file that did not come is kept: the next check, or the next start of the client, goes on from there. The
+  file takes the old one's place only when its sha1 is the server's; a half file that comes out wrong is thrown away and the
+  file fetched whole once more.
 
 ### Temporary files of the installer
 

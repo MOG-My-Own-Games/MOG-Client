@@ -6,6 +6,7 @@ import pytest
 
 from mog_client import manager
 from mog_client.config import InstalledGame
+from mog_client import transfer
 from mog_client.transfer import verify_and_repair
 
 
@@ -25,9 +26,16 @@ class Server:
     def list_files(self, gid, session_id=None):
         return {"files": [{"path": p, "size_bytes": len(d), "sha1": sha(d)} for p, d in self.files.items()]}
 
-    def download_file(self, gid, path, session_id=None):
-        self.downloaded.append(path)
-        return self.files[path]
+    def download_file_to(self, gid, path, part, session_id=None, on_progress=None, timeout=30.0):
+        """What the real one does: a half file is continued (a Range request), and the answer is the size of the file."""
+        data = self.files[path]
+        have = part.stat().st_size if part.is_file() else 0
+        self.downloaded.append((path, have))
+        with open(part, "ab" if have else "wb") as out:
+            out.write(data[have:])
+        if on_progress:
+            on_progress(len(data), len(data))
+        return len(data)
 
 
 def test_a_wrong_and_a_missing_file_are_fetched_again_and_a_right_one_is_left(tmp_path):
@@ -38,7 +46,7 @@ def test_a_wrong_and_a_missing_file_are_fetched_again_and_a_right_one_is_left(tm
     result = verify_and_repair(server, 1, tmp_path, 7, log=lambda t: None, warn=lambda t: None, fetch_missing=True)
 
     assert (result.checked, result.repaired, result.failed) == (3, 2, [])
-    assert sorted(server.downloaded) == ["a.bin", "sub/b.bin"]
+    assert sorted(p for p, _ in server.downloaded) == ["a.bin", "sub/b.bin"]
     assert (tmp_path / "a.bin").read_bytes() == b"right" and (tmp_path / "sub/b.bin").read_bytes() == b"wanted"
     assert not list(tmp_path.rglob("*.mog-part"))
 
@@ -51,7 +59,7 @@ def test_a_missing_file_is_only_fetched_when_asked(tmp_path):
 
 def test_a_file_that_stays_wrong_is_reported(tmp_path):
     server = Server({"a.bin": b"right"})
-    server.download_file = lambda gid, path, session_id=None: b"still wrong"
+    server.download_file_to = lambda gid, path, part, session_id=None, on_progress=None, timeout=30.0: part.write_bytes(b"still wrong")
     result = verify_and_repair(server, 1, tmp_path, 7, log=lambda t: None, warn=lambda t: None, fetch_missing=True)
     assert result.failed == ["a.bin"] and result.repaired == 0
 
@@ -68,7 +76,7 @@ def test_progress_is_reported_and_a_stop_ends_the_check(tmp_path):
     result = verify_and_repair(
         server, 1, tmp_path, 7, log=lambda t: None, warn=lambda t: None, fetch_missing=True, on_progress=progress, stop=stop
     )
-    assert result.stopped and seen == [(0, 3), (1, 3)] and server.downloaded == ["a", "b"]
+    assert result.stopped and seen == [(0, 3), (1, 3)] and [p for p, _ in server.downloaded] == ["a", "b"]
 
 
 def rec(tmp_path, **kw):
@@ -164,7 +172,7 @@ def test_a_save_the_game_wrote_over_an_installer_file_is_not_put_back(tmp_path):
         server, 1, tmp_path, 7, log=lambda t: None, warn=lambda t: None, fetch_missing=True, keep=lambda p: p == "save.dat"
     )
 
-    assert (result.repaired, result.kept, server.downloaded) == (1, ["save.dat"], ["a.bin"])
+    assert (result.repaired, result.kept, server.downloaded) == (1, ["save.dat"], [("a.bin", 0)])
     assert (tmp_path / "save.dat").read_bytes() == b"progress"
 
 
@@ -214,3 +222,114 @@ def test_the_check_can_be_stopped_in_the_middle_of_a_big_file_without_calling_it
     assert result.stopped
     assert result.checked == 0 and result.failed == [] and result.repaired == 0
     assert server.downloaded == []  # a half-read file is not a corrupt one: nothing is fetched again
+
+
+# --- a big file fetched again: from a half file, with tries, and nothing held in memory ---
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(transfer.time, "sleep", lambda s: None)
+
+
+def repair(server, tmp_path, **kw):
+    lines = []
+    result = verify_and_repair(server, 1, tmp_path, 7, log=lines.append, warn=lines.append, fetch_missing=True, **kw)
+    return result, lines
+
+
+def test_a_half_file_from_an_earlier_run_is_continued_and_not_fetched_again(tmp_path):
+    data = b"0123456789" * 100
+    server = Server({"big.bin": data})
+    (tmp_path / "big.bin.mog-part").write_bytes(data[:400])
+
+    result, lines = repair(server, tmp_path)
+
+    assert result.repaired == 1 and server.downloaded == [("big.bin", 400)]
+    assert (tmp_path / "big.bin").read_bytes() == data and not list(tmp_path.glob("*.mog-part"))
+    assert any("continuing from 400 B" in line for line in lines)
+
+
+def test_a_cut_connection_is_tried_again_from_where_it_got_to(tmp_path):
+    data = b"abcdefghij" * 50
+    server = Server({"big.bin": data})
+    real, calls = server.download_file_to, []
+
+    def cut_once(gid, path, part, session_id=None, on_progress=None, timeout=30.0):
+        calls.append(1)
+        if len(calls) == 1:
+            part.write_bytes(data[:200])  # what came in before the cable was pulled
+            raise RuntimeError("the download was cut short at 200 B of 500 B")
+        return real(gid, path, part, session_id, on_progress, timeout)
+
+    server.download_file_to = cut_once
+    result, lines = repair(server, tmp_path)
+
+    assert result.repaired == 1 and (tmp_path / "big.bin").read_bytes() == data
+    assert server.downloaded == [("big.bin", 200)]  # the second try went on from the 200 bytes
+    assert any("trying again (1/3)" in line for line in lines)
+
+
+def test_a_file_that_never_comes_is_given_up_on_after_the_tries_and_its_half_is_kept(tmp_path):
+    server = Server({"big.bin": b"x" * 100})
+    attempts = []
+
+    def never(gid, path, part, session_id=None, on_progress=None, timeout=30.0):
+        attempts.append(1)
+        part.write_bytes(b"x" * len(attempts))
+        raise RuntimeError("too slow: 0 B in 45s")
+
+    server.download_file_to = never
+    result, lines = repair(server, tmp_path)
+
+    assert result.failed == ["big.bin"] and len(attempts) == transfer.REPAIR_TRIES
+    assert (tmp_path / "big.bin.mog-part").is_file() and not (tmp_path / "big.bin").exists()  # for the next run to go on from
+    assert any("repair failed after 4 tries" in line for line in lines)
+
+
+def test_a_half_file_that_is_not_a_piece_of_the_file_is_thrown_away_and_the_file_fetched_whole(tmp_path):
+    data = b"the right file"
+    server = Server({"big.bin": data})
+    (tmp_path / "big.bin.mog-part").write_bytes(b"XXXXX")  # a piece of an older version of it
+
+    result, lines = repair(server, tmp_path)
+
+    assert result.repaired == 1 and (tmp_path / "big.bin").read_bytes() == data
+    assert [have for _, have in server.downloaded] == [5, 0]  # continued, wrong, then from nothing
+    assert any("not the server's file" in line for line in lines)
+
+
+def test_a_half_file_longer_than_the_file_is_not_continued(tmp_path):
+    server = Server({"a.bin": b"short"})
+    (tmp_path / "a.bin.mog-part").write_bytes(b"much longer than the file can be")
+
+    result, _ = repair(server, tmp_path)
+
+    assert result.repaired == 1 and server.downloaded == [("a.bin", 0)]
+
+
+def test_a_stop_in_the_middle_of_a_file_leaves_the_half_for_next_time(tmp_path):
+    data = b"z" * 300
+    server = Server({"big.bin": data})
+    stop = threading.Event()
+
+    def pieces(gid, path, part, session_id=None, on_progress=None, timeout=30.0):
+        part.write_bytes(data[:100])
+        stop.set()
+        on_progress(100, 300)  # the check hears it and ends
+        raise AssertionError("not reached")
+
+    server.download_file_to = pieces
+    result, _ = repair(server, tmp_path, stop=stop)
+
+    assert result.stopped and (tmp_path / "big.bin.mog-part").read_bytes() == data[:100]
+
+
+def test_a_big_file_says_how_far_it_has_come(tmp_path, monkeypatch):
+    monkeypatch.setattr(transfer, "REPAIR_LOG_EVERY", 0.0)
+    data = b"y" * 2048
+    server = Server({"big.bin": data})
+
+    _, lines = repair(server, tmp_path)
+
+    assert any("big.bin: 2.0 KiB of 2.0 KiB" in line or "big.bin: 2048 B of 2048 B" in line for line in lines)
