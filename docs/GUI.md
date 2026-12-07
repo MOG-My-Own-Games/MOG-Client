@@ -118,6 +118,11 @@ How the window, a game's page and its entries behave. For installing see [INSTAL
       `~/.local/share`. Switching it on for a game not tied to an app yet looks for a folder named like the game in the folders of
       the Flatpak apps (and asks which app when there are several); with none found it says to start the game from the app and
       save once.
+    - **Game's own XDG folders** (a switch, for every Linux game, off by default): the game is started with `XDG_CONFIG_HOME`,
+      `XDG_DATA_HOME` and `XDG_STATE_HOME` in the `xdg/` folder of its own folder (`config`, `data`, `.local/state`), so what it
+      writes there stays with the game (the launch script, desktop entry and Steam shortcut are written again). Its `xdg-*` saves
+      are looked for there too. MOG never moves, copies or deletes files between these folders and the usual ones, in either direction, when it is switched
+      on or off: the person copies what they want to keep. It wins over the Flatpak sandbox.
     - **Engine: ..., version** (shown as `Engine: umu-launcher, GE-Proton9-27`; in the second, violet gradient when the
       engine or its version is not the default): one page with the **engine** on the left (Default, Faugus, umu, Proton,
       Wine; the ones this device has) and, beside it, the **versions** that engine can run, which change with the engine

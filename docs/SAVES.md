@@ -125,6 +125,11 @@ icon are kept in MOG's data folder (`imports/<game id>`), never in the game's fo
   places: ticking folders of the real home and of an app together is refused. While it is on, MOG starts the game (Play, the desktop
   entry, the Steam shortcut) with the app's folders, so it finds the saves and settings it left under the app; Linux Options >
   **Flatpak sandbox** switches this off.
+- **A game with its own XDG folders** (Linux Options > **Game's own XDG folders**, off by default): the three variables point to
+  `xdg/config`, `xdg/data` and `xdg/.local/state` in the game's folder, and the `xdg-*` keys are looked for and put back there, the
+  way they are for a Flatpak app's folders (the switch wins over the Flatpak one). MOG does not move or copy files between them and
+  the usual `~/.config` and `~/.local/share`, in either direction: that is up to the person. Only for Linux games: a Windows game's engine
+  (umu, Proton) reads these variables for itself.
 - macOS is implemented but has not been tried on a Mac.
 
 ## Games an external launcher keeps up to date
