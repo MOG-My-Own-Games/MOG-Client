@@ -3817,6 +3817,24 @@ def test_the_switch_shows_the_app_a_game_is_tied_to_and_turns_it_off(win, tmp_pa
     assert changed == [False]
 
 
+def test_the_own_xdg_folders_switch_is_off_by_default_and_turns_them_on(win, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from mog_client import manager
+
+    monkeypatch.setattr(gui, "sync_enabled", lambda rec, settings: False)
+    rec = _local_linux_game(tmp_path)
+    changed = []
+    monkeypatch.setattr(manager, "set_xdg_local", lambda r, on, preference="auto": changed.append(on))
+
+    page = gui.LinuxOptionsPage(win, SimpleNamespace(), rec)
+
+    assert page.xdg_local is not None and not page.xdg_local.isChecked()
+    assert any("Game's own XDG folders" in label.text() for label in page.findChildren(QLabel))
+    page.xdg_local.setChecked(True)
+    assert changed == [True]
+
+
 def test_turning_the_switch_on_ties_the_game_to_the_app_it_was_found_saving_in(win, tmp_path, monkeypatch):
     from types import SimpleNamespace
 

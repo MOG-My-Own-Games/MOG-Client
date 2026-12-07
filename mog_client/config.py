@@ -185,6 +185,8 @@ def _is_elf(path: str) -> bool:
 
 
 EXTERNAL_REGISTRATION = 2
+LOCAL_XDG_DIR = "xdg"  # the folder inside a game's own folder that holds its `config`, `data` and `.local/state` (xdg_local)
+LOCAL_XDG = "@xdg:"  # what `InstalledGame.in_sandbox` starts with for a game that has them: the rest is the folder that holds them
 
 
 @dataclass
@@ -261,6 +263,9 @@ class InstalledGame:
     sandbox: str | None = None
     # The person can switch it off (Linux Options): the app is remembered, and the real home is used meanwhile.
     sandbox_enabled: bool = True
+    # Linux Options > Game's own XDG folders: a Linux game is started with `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` below
+    # `xdg/` in its own folder, so what it writes there stays with the game. Off by default; it wins over the Flatpak sandbox.
+    xdg_local: bool = False
     # A game an external launcher (external/) installs and keeps up to date: the launcher's key and the id of its entry there. Its
     # folder changes with every update, so what counts as a save is exactly the list of places the user confirmed (`explicit_saves`)
     # and nothing else in the folder, whatever the launcher writes into it. `external_port` is what the server keeps on its saves
@@ -297,7 +302,10 @@ class InstalledGame:
 
     @property
     def in_sandbox(self) -> str | None:
-        """The Flatpak app whose own folders this game's `xdg-*` saves are in, while that is switched on."""
+        """Where this game's `xdg-*` saves are, when not in the real home: the Flatpak app whose own folders they are in, while that is
+        switched on, or, with the game's own XDG folders on, `LOCAL_XDG` and the folder that holds them (see `saves.locations.sandbox_roots`)."""
+        if self.xdg_local:
+            return LOCAL_XDG + str(Path(self.install_dir) / LOCAL_XDG_DIR)
         return self.sandbox if self.sandbox and self.sandbox_enabled else None
 
     @property

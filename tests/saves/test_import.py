@@ -629,6 +629,46 @@ def test_switching_the_sandbox_is_kept_and_the_entries_are_written_again(world, 
     assert load_library()[7].sandbox_enabled is True
 
 
+def test_a_game_with_its_own_xdg_folders_is_started_with_them_and_its_saves_are_looked_for_there(world):
+    from mog_client import launcher
+    from mog_client.saves.locations import native_root, target_for_key
+
+    rec = context(world, target="linux").rec
+    rec.executable = str(write(world.install / "Game.x86_64", b"\x7fELF" + b"\0" * 60))
+    (world.install / "Game.x86_64").chmod(0o755)
+    assert launcher.launch_command(rec)[1] == {}  # off by default
+
+    rec.xdg_local = True
+    own = world.install / "xdg"
+    cmd, env = launcher.launch_command(rec)
+    assert cmd[0] == rec.executable
+    assert env == {
+        "XDG_CONFIG_HOME": str(own / "config"),
+        "XDG_DATA_HOME": str(own / "data"),
+        "XDG_STATE_HOME": str(own / ".local/state"),
+    }
+    assert (own / "data").is_dir()  # made, so a game that has saved nothing yet can write there
+    assert "XDG_DATA_HOME=" in " ".join(launcher.standalone_command(rec))
+    assert native_root("xdg-data", rec.in_sandbox) == own / "data"
+    assert target_for_key("xdg-config/Game/a.sav", None, world.install, rec.in_sandbox) == own / "config/Game/a.sav"
+
+    rec.sandbox = "io.itch.itch"  # its own folders win over a Flatpak app's
+    assert launcher.launch_command(rec)[1]["XDG_DATA_HOME"] == str(own / "data")
+
+
+def test_switching_the_own_xdg_folders_is_kept_and_the_entries_are_written_again(world, monkeypatch):
+    rec = context(world, target="linux").rec
+    manager._update(rec)
+    rewritten = []
+    monkeypatch.setattr(manager, "_rewrite_entries", lambda r, preference: rewritten.append(r.xdg_local))
+
+    manager.set_xdg_local(rec, True)
+    manager.set_xdg_local(rec, True)  # nothing to do the second time
+    assert load_library()[7].xdg_local is True and rewritten == [True]
+    manager.set_xdg_local(rec, False)
+    assert load_library()[7].xdg_local is False and rewritten == [True, False]
+
+
 def test_adopting_a_sandbox_replaces_the_real_home_folders_and_keeps_the_game_folder_ones(world, monkeypatch):
     rec = context(world, target="linux").rec
     manager._update(rec)

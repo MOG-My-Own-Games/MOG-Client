@@ -1108,6 +1108,16 @@ def set_sandbox_enabled(rec: InstalledGame, enabled: bool, preference: str = "au
     _rewrite_entries(rec, preference)
 
 
+def set_xdg_local(rec: InstalledGame, enabled: bool, preference: str = "auto") -> None:
+    """Switch the game's own XDG folders on or off: `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` below `xdg/` in its folder
+    (where its `xdg-*` saves are looked for, too) or the real ones. Nothing is moved or deleted either way. The launch script,
+    desktop entry and Steam shortcut are written again, since they carry the folders."""
+    if rec.xdg_local == enabled:
+        return
+    _update(rec, xdg_local=enabled)
+    _rewrite_entries(rec, preference)
+
+
 def set_prefix(rec: InstalledGame, dest: Path, move: bool = False, preference: str = "auto") -> None:
     """Make `dest` the game's prefix. With `move` the prefix it has now is moved there first (never one other programs use, never
     onto a folder with something in it, never into itself); without, the game is only pointed at `dest`, which is another prefix

@@ -624,13 +624,17 @@ def ensure_native_permissions(install_dir: str) -> None:
 
 def sandbox_env(game: InstalledGame) -> dict[str, str]:
     """For a game that runs in a Flatpak app's sandbox (itch's): the XDG folders of the app, so the game, started from here, finds
-    the saves and settings it left when the app started it. Nothing while the app's folder is not there."""
+    the saves and settings it left when the app started it. Nothing while the app's folder is not there. For a game with its own XDG
+    folders (`xdg_local`) the folders of its own folder, made now, as an empty folder is what a game that has saved nothing yet has."""
     if not game.in_sandbox:
         return {}
     from mog_client.saves.locations import sandbox_roots  # locations imports this module
 
     roots = sandbox_roots(game.in_sandbox)
-    if not roots or not next(iter(roots.values())).parent.is_dir():
+    if game.xdg_local:
+        for path in roots.values():
+            path.mkdir(parents=True, exist_ok=True)
+    elif not roots or not next(iter(roots.values())).parent.is_dir():
         return {}
     variables = {"xdg-config": "XDG_CONFIG_HOME", "xdg-data": "XDG_DATA_HOME", "xdg-state": "XDG_STATE_HOME"}
     return {variables[name]: str(path) for name, path in roots.items() if name in variables}

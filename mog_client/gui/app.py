@@ -223,6 +223,28 @@ CELL_SIZE = QSize(COVER_SIZE.width() + 40, COVER_SIZE.height() + 80)  # a game's
 MIN_GRID_SCALE, MAX_GRID_SCALE = 0.6, 1.25
 TAB_TOP_GAP = 22  # between the tab bar and what is in the tab
 OPTIONS_BUTTON_WIDTH = 440
+LINUX_OPTIONS_WIDTH = 600  # the rows of Linux Options, which have long explanations: wider than the other option pages' (its card too)
+HIGHLIGHT_COLOR = "#4c8dff"  # the theme's highlight (the border of the row that has the focus)
+
+
+def on_off_text(intro: str, on: str, off: str) -> str:
+    """The explanation of a switch as rich text: what it is for, then what ON does and what OFF does, each on a line of its own and its
+    word in capitals in the highlight colour."""
+    from html import escape
+
+    def word(name: str) -> str:
+        return f'<b style="color:{HIGHLIGHT_COLOR}">{name}</b>'
+
+    return f"{escape(intro)}<br>{word('ON')}: {escape(on)}<br>{word('OFF')}: {escape(off)}"
+
+
+def switch_row(title: str, text: str, toggle: QWidget) -> OptionRow:
+    """A row of Linux Options: one wide row whose explanation (rich text) is given all the height it needs for that width."""
+    row = OptionRow(title, text, toggle)
+    row.description.setTextFormat(Qt.RichText)
+    row.setFixedWidth(LINUX_OPTIONS_WIDTH)
+    row.setMinimumHeight(row.layout().totalHeightForWidth(LINUX_OPTIONS_WIDTH))
+    return row
 SIDEBAR_WIDTH = 280
 CARD_PULSE_MS, CARD_RING, PAGE_RING = 900, 8, 22  # a task starting: the ring around the game's cover, how long it lasts and how far it spreads
 ROOM_SLACK = 24  # px above what the full game page needs before it starts dropping parts (see GamePage._fit_to_room)
@@ -1556,6 +1578,7 @@ class LinuxOptionsPage(Page):
 
     modal = True
     compact = True
+    compact_width = LINUX_OPTIONS_WIDTH + 80
 
     title = "Linux Options"
 
@@ -1566,12 +1589,14 @@ class LinuxOptionsPage(Page):
         self.engine_button: QPushButton | None = None
         self.language_button: QPushButton | None = None
         self.sandbox: Toggle | None = None
+        self.xdg_local: Toggle | None = None
         content = QWidget()
         lay = QVBoxLayout(content)
 
         def add(text: str, action, pop: int = 2) -> QPushButton:
             # Two pages to close (this one and Options) unless the row opens a list that comes back here.
             button = add_option_button(win, lay, text, action, pop=pop)
+            button.setFixedWidth(LINUX_OPTIONS_WIDTH)
             self.first = self.first or button
             return button
 
@@ -1581,13 +1606,29 @@ class LinuxOptionsPage(Page):
             self.sandbox = Toggle()
             self.sandbox.setChecked(bool(rec.sandbox and rec.sandbox_enabled))
             self.sandbox.toggled.connect(self._sandbox_toggled)
-            row = OptionRow(
+            row = switch_row(
                 "Flatpak sandbox" + (f" ({rec.sandbox})" if rec.sandbox else ""),
-                "For a game started from a Flatpak app (itch's, say), which keeps its saves below ~/.var/app/<app>/. On: its saves are "
-                "looked for there and the game is started with those folders. Off: the usual ~/.config and ~/.local/share.",
+                on_off_text(
+                    "For a game started from a Flatpak app (itch's, say), which keeps its saves below ~/.var/app/<app>/.",
+                    "its saves are looked for there and the game is started with those folders.",
+                    "the usual ~/.config and ~/.local/share.",
+                ),
                 self.sandbox,
             )
-            row.setFixedWidth(OPTIONS_BUTTON_WIDTH)
+            lay.addWidget(row, 0, Qt.AlignHCenter)
+            self.xdg_local = Toggle()
+            self.xdg_local.setChecked(rec.xdg_local)
+            self.xdg_local.toggled.connect(self._xdg_local_toggled)
+            row = switch_row(
+                "Game's own XDG folders",
+                on_off_text(
+                    "Keeps the game's settings and saves with the game. MOG never moves or changes files between these folders and the "
+                    "usual ones, in either direction: copy what you want to keep yourself.",
+                    "the game is started with XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_STATE_HOME inside its own folder (xdg/).",
+                    "the usual ~/.config and ~/.local/share.",
+                ),
+                self.xdg_local,
+            )
             lay.addWidget(row, 0, Qt.AlignHCenter)
         if not rec.native:
             add("Wine configuration (winecfg)", lambda: page.open_winecfg(rec))
@@ -1623,6 +1664,18 @@ class LinuxOptionsPage(Page):
             return
         where = f"the folders of {rec.sandbox}" if wanted else "~/.config and ~/.local/share"
         self.win.notify(f"Saves of {rec.name} are looked for in {where} from now on")
+
+    def _xdg_local_toggled(self, wanted: bool) -> None:
+        try:
+            manager.set_xdg_local(self.rec, wanted, self.win.app.settings.launcher)
+        except (RuntimeError, OSError) as e:
+            self.win.message(f"Could not change it: {e}", "error")
+            self.xdg_local.blockSignals(True)
+            self.xdg_local.setChecked(not wanted)
+            self.xdg_local.blockSignals(False)
+            return
+        where = "the xdg folder of its own folder" if wanted else "~/.config and ~/.local/share"
+        self.win.notify(f"{self.rec.name} is started with {where} from now on; its saves are looked for there")
 
     def _sandbox_found(self) -> None:
         """The game is not tied to a Flatpak app yet: look for the one it was started from (a folder named like the game in the app's

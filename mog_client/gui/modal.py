@@ -144,7 +144,7 @@ class ModalHost(QWidget):
         width, height = max_width, max_height
         if getattr(self.page, "compact", False):
             max_height = int(self.height() * COMPACT_HEIGHT_SHARE)
-            width = min(COMPACT_WIDTH, max_width)
+            width = min(getattr(self.page, "compact_width", COMPACT_WIDTH), max_width)  # a page with long rows asks for more
             margins = self.body.contentsMargins()
             inner = width - margins.left() - margins.right()
             wanted = self.body.totalHeightForWidth(inner) if self.body.hasHeightForWidth() else self.body.sizeHint().height()

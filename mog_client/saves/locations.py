@@ -29,6 +29,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from mog_client.config import LOCAL_XDG
 from mog_client.launcher import PREFIX_DIR
 
 USER_KEY = "users/USER"
@@ -233,7 +234,11 @@ def windows_profile_candidates() -> Iterator[Candidate]:
 
 
 def sandbox_roots(app_id: str) -> dict[str, Path]:
-    """The `xdg-*` roots of a Flatpak app's sandbox. The home folder inside Flatpak is the real one, so `home` is not among them."""
+    """The `xdg-*` roots of a Flatpak app's sandbox. The home folder inside Flatpak is the real one, so `home` is not among them.
+    `app_id` can also be `LOCAL_XDG` and a folder: a game's own XDG folders, laid out the way a Flatpak app's are."""
+    if app_id.startswith(LOCAL_XDG):
+        base = Path(app_id[len(LOCAL_XDG) :])
+        return {name: base / sub for name, sub in SANDBOX_DIRS.items()} if base.is_absolute() else {}
     if not APP_ID.fullmatch(app_id) or ".." in app_id:
         return {}
     base = Path.home() / FLATPAK_DIR / app_id
