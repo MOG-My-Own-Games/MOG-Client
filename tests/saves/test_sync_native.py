@@ -59,11 +59,21 @@ def test_a_session_offers_the_folders_the_game_wrote_to_and_uploads_nothing_unco
 
 def test_the_offer_survives_until_the_user_answers_even_without_a_session(world):
     write(world.home / ".local/share/ZelmoorRuins/slot1.sav", b"one")
+    write(world.home / ".config/ZelmoorRuins-tools/a.cfg", b"two")
     sync.backup(world.ctx, sync.QUIT, since_ns=session_ns())
 
     again = sync.backup(world.ctx, sync.SYNC)
 
-    assert again.status == "needs-confirmation" and again.folders == ["xdg-data/ZelmoorRuins"]
+    assert again.status == "needs-confirmation" and set(again.folders) == {"xdg-data/ZelmoorRuins", "xdg-config/ZelmoorRuins-tools"}
+
+
+def test_the_one_folder_named_like_the_game_is_its_saves_without_asking(world):
+    write(world.home / ".local/share/ZelmoorRuins/slot1.sav", b"one")
+
+    result = sync.backup(world.ctx, sync.QUIT, since_ns=session_ns())
+
+    assert result.status == "uploaded" and load_state(7).includes == ["xdg-data/ZelmoorRuins"]
+    assert world.server.uploads == [("quit", ["xdg-data/ZelmoorRuins/slot1.sav"])]
 
 
 def test_confirmed_folders_are_backed_up_and_then_left_alone_until_they_change(world):
@@ -177,6 +187,7 @@ def test_the_start_of_the_client_sends_a_native_games_confirmed_saves(world):
 
 def test_the_start_of_the_client_says_when_a_native_game_waits_for_its_folders(world):
     write(world.home / ".local/share/ZelmoorRuins/slot1.sav", b"one")
+    write(world.home / ".config/browser-thing/state.json", b"other")  # two folders: it has to be asked
     sync.backup(world.ctx, sync.QUIT, since_ns=session_ns())
 
     assert sync.startup_check(world.ctx).status == "setup"
@@ -218,11 +229,11 @@ def test_when_the_known_folder_holds_nothing_the_session_still_looks_around(worl
 
     result = sync.backup(world.ctx, sync.QUIT, since_ns=session_ns())
 
-    assert result.status == "needs-confirmation" and result.folders == ["xdg-data/ZelmoorRuins"]
+    assert result.status == "uploaded"  # the one folder named like the game is taken without asking
 
 
 def test_a_server_that_cannot_say_changes_nothing(world):
     world.server.manifest = None
     write(world.home / ".local/share/ZelmoorRuins/slot1.sav", b"one")
 
-    assert sync.backup(world.ctx, sync.QUIT, since_ns=session_ns()).status == "needs-confirmation"
+    assert sync.backup(world.ctx, sync.QUIT, since_ns=session_ns()).status == "uploaded"

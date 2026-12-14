@@ -329,6 +329,12 @@ def _backup_native(
             state.pending_folders = [f.key for f in native.suggest_folders((c.key for c in written), native.game_names(rec))]
             save_state(rec.game_id, state)
         if state.pending_folders:
+            # One folder named like the game is found: there is nothing to ask, it is the game's saves.
+            names = native.game_names(rec)
+            lone = [f for f in state.pending_folders if native.folder_score(f, names) == 2]
+            if len(state.pending_folders) == 1 and lone:
+                confirm_folders(rec.game_id, lone)
+                return _backup_native(ctx, load_state(rec.game_id), trigger, None, force, upload)  # as after the answer
             return BackupResult("needs-confirmation", folders=list(state.pending_folders))
     if not result.tracked and not confirmed and trigger == MANUAL:
         return BackupResult("needs-folder")
