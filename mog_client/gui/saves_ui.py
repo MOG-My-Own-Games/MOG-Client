@@ -144,9 +144,12 @@ class SaveSync:
     def gui(self, fn: Callable[[], None]) -> None:
         self.app.bridge.call.emit(fn)
 
-    def say(self, text: str, level: str | None = None) -> None:
+    def say(self, text: str, level: str | None = None, keep: bool = True) -> None:
         """From any thread: a message over the window when it has a level, else just the log."""
-        self.gui(lambda: self.win.message(text, level) if level else self.win.notify(text))
+        if level and not keep:
+            self.gui(lambda: self.win.message(text, level, keep=False))
+        else:
+            self.gui(lambda: self.win.message(text, level) if level else self.win.notify(text))
 
     def enabled(self, rec: InstalledGame) -> bool:
         return sync.enabled(rec, self.app.settings)
@@ -782,6 +785,7 @@ class SaveSync:
 
         def run(ctx: sync.Context) -> None:
             groups: dict[str, list[str]] = {"uploaded": [], "restored": [], "conflict": [], "setup": [], "pending": []}
+            needs: list[tuple[InstalledGame, str, str]] = []  # a notification each: (game, status, who)
             for rec in games:
                 one = sync.Context(rec, ctx.settings, ctx.client, ctx.device, ctx.engine)
                 try:
@@ -792,6 +796,8 @@ class SaveSync:
                 if outcome.status in groups:
                     who = f" (from {outcome.from_device})" if outcome.from_device else ""
                     groups[outcome.status].append(f"{rec.name}{who}" if outcome.status != "uploaded" else rec.name)
+                    if outcome.status in ("conflict", "setup", "pending"):
+                        needs.append((rec, outcome.status, who))
             labels = {
                 "uploaded": "backed up",
                 "restored": "newer saves put back",
@@ -801,7 +807,16 @@ class SaveSync:
             }
             parts = [f"{labels[k]}: {', '.join(v)}" for k, v in groups.items() if v]
             if parts:  # a window only for what needs the user now; a conflict is asked when the game is opened
-                self.say("Saves: " + "; ".join(parts), "warning" if groups["setup"] else None)
+                self.say("Saves: " + "; ".join(parts), "warning" if groups["setup"] else None, keep=False)
+            targets = {"conflict": "choose", "setup": "setup", "pending": "saves"}
+            notice_texts = {"setup": "MOG needs to know where its saves are: open this to answer"}
+            for rec, status, who in needs:  # the notifications are one a game, each leading to that game's Saves menu
+                self.gui(
+                    lambda rec=rec, status=status, who=who: self.win.add_local_notification(
+                        f"save_{status}", f"Saves of {rec.name}: {notice_texts.get(status, labels[status])}{who}", None,
+                        rec.game_id, target=targets[status],
+                    )
+                )
 
         first = games[0]
         self.with_context(first, run, ask=True, otherwise=lambda _reason: None)

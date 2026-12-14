@@ -39,6 +39,7 @@ class FakeWin:
         self.busy = None
         self.task_refreshes = 0
         self.local_notices: list[tuple] = []
+        self.notice_targets: list = []
         self.busy_log: list[str] = []
         self.progress: list[tuple] = []
 
@@ -63,13 +64,14 @@ class FakeWin:
     def refresh_tasks(self):
         self.task_refreshes += 1
 
-    def add_local_notification(self, kind, title, body, game_id=None):
+    def add_local_notification(self, kind, title, body, game_id=None, log=True, target=None):
         self.local_notices.append((kind, title, body, game_id))
+        self.notice_targets.append(target)
 
     def notify(self, text, level="info"):
         self.notes.append(text)
 
-    def message(self, text, level="error"):
+    def message(self, text, level="error", game_id=None, action=None, keep=True):
         self.messages.append((level, text))
         self.notes.append(text)
 
@@ -438,6 +440,8 @@ def test_a_conflict_found_at_startup_is_only_logged_the_game_asks_when_it_is_ope
     ui.ui.check_all()
     assert ui.win.messages == []
     assert any("changed here and elsewhere" in n and "steamdeck" in n for n in ui.win.notes)
+    assert len(ui.win.local_notices) == 1 and ui.win.local_notices[0][3] == ui.rec.game_id
+    assert ui.win.notice_targets == ["choose"]
 
 
 @pytest.fixture
@@ -674,3 +678,10 @@ def test_putting_back_a_save_of_another_port_asks_first(ui):
 
     assert restored == [6]  # the same port's goes straight in
     assert len(ui.win.asks) == 1 and "Pokopia Recomp" in ui.win.asks[0][0]
+
+
+def test_a_game_whose_saves_need_setup_gets_its_own_notification_that_asks_the_questions(ui, monkeypatch):
+    monkeypatch.setattr(sync, "startup_check", lambda ctx: sync.StartupOutcome("setup"))
+    ui.ui.check_all()
+    assert len(ui.win.local_notices) == 1 and ui.win.notice_targets == ["setup"]
+    assert "where its saves are" in ui.win.local_notices[0][1]

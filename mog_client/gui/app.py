@@ -1411,7 +1411,14 @@ class NotificationsPage(Page):
         if not n["read"]:
             self.win.mark_read(n["id"])
         if n.get("game_id") in self.win.app.games:
-            self.win.show_game(n["game_id"])
+            if n.get("target") == "saves":
+                self.win.open_game_saves(n["game_id"])
+            elif n.get("target") == "choose":
+                self.win.open_game_choice(n["game_id"])
+            elif n.get("target") == "setup":
+                self.win.open_game_setup(n["game_id"])
+            else:
+                self.win.show_game(n["game_id"])
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
         if e.key() == Qt.Key_Delete:
@@ -8944,6 +8951,35 @@ class MainWindow(QMainWindow):
             page = self.game_pages[gid] = GamePage(self, game)
         self.push(OptionsPage(self, page, load_library().get(gid)))
 
+    def open_game_choice(self, gid: int) -> None:
+        """The choice between this machine's saves and the newer ones from another (what starting the game asks), without
+        starting it; a conflict's notification leads here."""
+        rec = load_library().get(gid)
+        if rec is None or rec.state != "installed":
+            self.show_game(gid)
+            return
+        self.saves.before_launch(rec, lambda: None)
+
+    def open_game_setup(self, gid: int) -> None:
+        """What a game's saves still need from the user (the prefix, or which folders are its saves): the questions of
+        Back up saves now, which then backs them up."""
+        rec = load_library().get(gid)
+        if rec is None or rec.state != "installed":
+            self.show_game(gid)
+            return
+        self.saves.backup_now(rec)
+
+    def open_game_saves(self, gid: int) -> None:
+        """The Saves menu of a game (a notification about its saves leads here); Back returns to where it was opened from."""
+        game, rec = self.app.games.get(gid), load_library().get(gid)
+        if game is None or rec is None or rec.state != "installed":
+            self.show_game(gid)
+            return
+        page = next((p for p in self.game_pages.values() if p.game["id"] == gid), None)
+        if page is None:
+            page = self.game_pages[gid] = GamePage(self, game)
+        self.push(SavesOptionsPage(self, page, rec))
+
     def show_game(self, gid: int) -> None:
         game = self.app.games.get(gid)
         if game:
@@ -9005,7 +9041,8 @@ class MainWindow(QMainWindow):
         self.notifications_action = action
 
     def add_local_notification(
-        self, kind: str, title: str, body: str | None, game_id: int | None = None, log: bool = True
+        self, kind: str, title: str, body: str | None, game_id: int | None = None, log: bool = True,
+        target: str | None = None,
     ) -> None:
         """A notice this client keeps itself, in the list beside the server's, when the server cannot keep it."""
         self.local_notifications.insert(
@@ -9016,6 +9053,7 @@ class MainWindow(QMainWindow):
                 "title": title,
                 "body": body,
                 "game_id": game_id,
+                "target": target,  # "saves" / "choose" / "setup": opening it leads to the game's Saves menu / its choice of saves / its saves questions, not its page
                 "read": False,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             },
