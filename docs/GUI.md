@@ -297,6 +297,8 @@ How the window, a game's page and its entries behave. For installing see [INSTAL
 
 ## The game's entries and folder
 
+- When the setup of a game finds only one executable, it is taken without asking (the switches stand as offered; Options >
+  Shortcuts / executable changes them later).
 - Choosing the executable asks separately for an entry in the applications menu, a shortcut on the desktop (a copy of the
   entry, in the desktop folder the system names) and Steam. Uninstalling removes all of them.
 - A game gets a desktop entry and a Steam shortcut with the artwork the server chose (cover, banner, hero, title logo
