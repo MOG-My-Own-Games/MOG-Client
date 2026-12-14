@@ -1612,6 +1612,21 @@ def test_the_pad_walks_from_the_executables_to_the_options_and_the_buttons_and_p
     assert len(answers) == 1 and answers[0][0].endswith(".exe")
 
 
+def test_the_only_executable_found_at_first_setup_is_taken_without_asking_but_two_are_asked(win, qapp, tmp_path):
+    (tmp_path / "game.exe").write_bytes(b"x")
+    answers = []
+    win.push(gui.ExecutablePage(win, config.InstalledGame(9, "G", str(tmp_path)), lambda *a: answers.append(a), auto=True))
+    pump(qapp)
+    assert len(answers) == 1 and answers[0][0].endswith("game.exe")
+
+    (tmp_path / "other.exe").write_bytes(b"x")
+    asked = []
+    page = gui.ExecutablePage(win, config.InstalledGame(9, "G", str(tmp_path)), lambda *a: asked.append(a), auto=True)
+    win.push(page)
+    pump(qapp)
+    assert asked == [] and win.current_page() is page
+
+
 def test_picking_a_save_from_another_machine_waits_for_ok_and_the_dialog_has_no_close_button(win, qapp):
     chosen = []
     win.choose(
@@ -1687,7 +1702,8 @@ def test_the_saves_of_other_machines_are_offered_after_an_install_but_not_when_o
 
     page.choose_executable(rec)
     pump(qapp)
-    win.current_page().accept()
+    if isinstance(win.current_page(), gui.ExecutablePage):  # the only executable of an install is taken without asking
+        win.current_page().accept()
     for _ in range(40):  # the work runs in the background
         pump(qapp)
         if asked or not offered:

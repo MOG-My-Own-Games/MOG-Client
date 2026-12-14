@@ -4395,10 +4395,11 @@ class ExecutablePage(Page):
     modal = True
     show_close = False  # Later is the way out
 
-    def __init__(self, win: "MainWindow", rec: InstalledGame, on_done):
+    def __init__(self, win: "MainWindow", rec: InstalledGame, on_done, auto: bool = False):
         super().__init__()
         self.title = f"Choose the executable for {rec.name}"
         self.win, self.on_done, self.rec = win, on_done, rec
+        self.auto = auto  # the one executable found is taken without asking (the switches stand as they are offered)
         self.root = Path(rec.install_dir)
         self.list = EdgeList()
         self.list.addItem("Looking for the executables...")  # no Qt.UserRole data: accept() ignores it until the scan replaces it
@@ -4458,6 +4459,8 @@ class ExecutablePage(Page):
             self.list.addItem(f"Could not look: {error}")
         if found:
             self.list.setCurrentRow(0)
+        if self.auto and len(found) == 1 and not error and self.win.current_page() is self:
+            self.accept()
 
     def _add(self, exe: Path, size: int, row: int | None = None) -> None:
         item = QListWidgetItem(f"{exe.relative_to(self.root)}   ({fmt_bytes(size)})")
@@ -6518,7 +6521,9 @@ class GamePage(Page):
 
             self.app.run_bg(work, on_error=failed)
 
-        page = ExecutablePage(self.win, rec, done)
+        # Setting a game up for the first time with one executable in it: nothing to choose (the Steam accounts are still asked first).
+        auto = rec.state == "awaiting_executable" and not selfsteam.undecided(self.app.settings)
+        page = ExecutablePage(self.win, rec, done, auto)
         self.win.push(page)
         if selfsteam.undecided(self.app.settings):  # the first install: ask which accounts, over the page
             self.win.open_steam_integration(then=page.refresh_steam)
