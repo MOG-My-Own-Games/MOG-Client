@@ -2,6 +2,8 @@
 
 # MOG Client
 
+**[Official website: mog-my-own-games.github.io](https://mog-my-own-games.github.io/)**
+
 CLI client for [MOG-Server](https://github.com/MOG-My-Own-Games/MOG-Server).  
 Part of [MOG - My Own Games](https://github.com/MOG-My-Own-Games).
 
